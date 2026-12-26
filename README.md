@@ -58,6 +58,18 @@ node harnesskit/bin/harnesskit.mjs graph /path/to/your-repo/.harness/graph.json
 
 ---
 
+## HarnessKit Enterprise Pack ($49 One-Time — Commercial Org License)
+Ready to enforce Level 5–7 Harness Engineering automatically across every pull request?
+- **Drop-In GitHub Actions PR Drift Gate** (`harness-drift-gate.yml` + zero-dependency `ci-check.mjs`) — fails PRs that drop `.claude/settings.json` deny walls/Stop hooks, introduce unbacked `CLAUDE.md` rule traps, or break `.harness/graph.json` Evaluator separation.
+- **3 Validated Production DAG Execution Graphs:**
+  1. `soc2-change-gate.graph.json` (SOC 2 Type II / ISO 42001 change-management DAG with dual approval)
+  2. `security-review-gan.graph.json` (Anthropic-style Generator–Evaluator adversarial security review loop)
+  3. `monorepo-overnight-migration.graph.json` (Budget-capped parallel multi-package migration DAG)
+
+👉 **[Get HarnessKit Enterprise Pack — $49 One-Time (Stripe Checkout)](https://buy.stripe.com/eVq6oJ9lQ7rhdKB4NVdfG02)**
+
+---
+
 ## Cap Overnight Loop Spend & Redact Secrets (Companion Tool)
 HarnessKit caps **iterations and oscillations** inside your repo. When running long-running agent loops overnight across Claude, OpenAI, Gemini, or OpenRouter, pair HarnessKit with **TokenGuard IDE** for **hard dollar-budget caps, local prompt-secret redaction, instruction-bloat audits, and SOC 2 evidence logs**:
 
