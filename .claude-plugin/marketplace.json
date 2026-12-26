@@ -1,0 +1,31 @@
+{
+  "name": "harnesskit",
+  "owner": {
+    "name": "Hypnotic Assembly LLC",
+    "url": "https://github.com/jsearsy"
+  },
+  "plugins": [
+    {
+      "name": "harnesskit",
+      "source": "./",
+      "displayName": "HarnessKit — Repo Agent Harnesses, Loops & Task Graphs",
+      "version": "1.0.0",
+      "description": "Zero-dependency CLI, local MCP server & Claude Code plugin to audit (Levels 0-7), scaffold deterministic Stop-hook verification loops with oscillation circuit-breakers, and validate DAG execution graphs.",
+      "author": {
+        "name": "Hypnotic Assembly LLC",
+        "url": "https://github.com/jsearsy"
+      },
+      "homepage": "https://github.com/jsearsy/harnesskit#readme",
+      "repository": "https://github.com/jsearsy/harnesskit",
+      "license": "MIT",
+      "keywords": [
+        "agent-harness",
+        "harness-engineering",
+        "loop-engineering",
+        "graph-engineering",
+        "mcp",
+        "claude-code"
+      ]
+    }
+  ]
+}

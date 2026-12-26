@@ -1,0 +1,33 @@
+{
+  "name": "harnesskit",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Audit, scaffold & enforce Anthropic-style Agent Harnesses, Exit-Code-2 Verification Loops, and DAG Execution Graphs in any repository (CLI + Local MCP Server + Claude Plugin).",
+  "bin": {
+    "harnesskit": "./bin/harnesskit.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "audit:self": "node bin/harnesskit.mjs audit ."
+  },
+  "keywords": [
+    "agent-harness",
+    "harness-engineering",
+    "loop-engineering",
+    "graph-engineering",
+    "claude-code",
+    "claude-plugin",
+    "mcp",
+    "verification-loop",
+    "ai-engineering"
+  ],
+  "author": "Hypnotic Assembly LLC",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jsearsy/harnesskit.git"
+  }
+}
