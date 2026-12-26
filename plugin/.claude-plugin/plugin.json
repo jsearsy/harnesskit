@@ -1,8 +1,8 @@
 {
   "name": "repo-harness-architect",
   "displayName": "Repo Harness & Loop-Graph Architect",
-  "version": "1.0.3",
-  "description": "Read-only architectural advisor that audits repositories against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering, flags non-deterministic prose rule traps, drafts bounded verification-loop blueprints, and validates multi-agent DAG execution graphs.",
+  "version": "1.1.0",
+  "description": "Read-only architectural advisor that audits repositories against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering, flags non-deterministic prose rule traps, drafts bounded verification-loop and multi-department sub-harness blueprints, and validates DAG execution graphs.",
   "author": {
     "name": "Hypnotic Assembly LLC",
     "url": "https://github.com/jsearsy"
@@ -20,6 +20,7 @@
     "harness-engineering",
     "loop-engineering",
     "graph-engineering",
+    "sub-harness",
     "verification-loop",
     "claude-code"
   ]

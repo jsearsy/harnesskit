@@ -177,7 +177,8 @@ test('stdio MCP server handles initialize, tools/list, and tools/call end-to-end
 
     assert.equal(responses.length, 3);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[1].result.tools.length, 5);
+    assert.equal(responses[0].result.serverInfo.version, '1.1.0');
+    assert.equal(responses[1].result.tools.length, 8);
     const auditPayload = JSON.parse(responses[2].result.content[0].text);
     assert.equal(auditPayload.maturityLevel, 1);
     assert.equal(auditPayload.ruleTraps.length, 3);
@@ -185,3 +186,72 @@ test('stdio MCP server handles initialize, tools/list, and tools/call end-to-end
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v1.1 subharnesses scaffold, validate permission isolation & ICM budgets, and record memory outcomes', async () => {
+  const {
+    scaffoldSubharnesses,
+    validateSubharnesses,
+    recordDepartmentOutcome,
+  } = await import('../src/subharness.mjs');
+
+  const dir = makeTempRepo();
+  try {
+    const res = scaffoldSubharnesses(dir);
+    assert.deepEqual(res.departments, ['engineering', 'marketing', 'finance', 'compliance']);
+    assert.equal(res.written.length, 13); // 4 depts x 3 files + index.json
+
+    const valid = validateSubharnesses(dir);
+    assert.equal(valid.valid, true);
+    assert.equal(valid.score, 100);
+    assert.equal(valid.departmentCount, 4);
+    assert.equal(valid.errors.length, 0);
+
+    // Record outcomes and confirm rolling pass rate & recent lessons
+    const log1 = recordDepartmentOutcome(dir, {
+      department: 'marketing',
+      task: 'Launch Wave 1',
+      outcome: 'pass',
+      metricDelta: '+18 trials',
+      lesson: 'Comparison pages outperformed generic launch posts',
+    });
+    assert.equal(log1.totalOutcomes, 2); // init + log1
+    assert.equal(log1.passRatePct, 100);
+
+    const log2 = recordDepartmentOutcome(dir, {
+      department: 'marketing',
+      task: 'Cold ad test',
+      outcome: 'fail',
+      lesson: 'Broad match ads wasted clicks; stick to exact match',
+    });
+    assert.equal(log2.totalOutcomes, 3);
+    assert.equal(log2.passRatePct, 67);
+    assert.ok(log2.recentLessons.some((l) => /exact match/i.test(l)));
+
+    // Introduce an illegal write grant on marketing -> validator MUST fail
+    const mktCfgPath = path.join(dir, '.harness/subharnesses/marketing/config.json');
+    const badCfg = JSON.parse(fs.readFileSync(mktCfgPath, 'utf8'));
+    badCfg.permissions.allowedPaths.push('src/**');
+    fs.writeFileSync(mktCfgPath, JSON.stringify(badCfg, null, 2));
+
+    const broken = validateSubharnesses(dir);
+    assert.equal(broken.valid, false);
+    assert.ok(broken.errors.some((e) => /non-engineering/i.test(e)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.1 detectRepoStack recognizes polyglot monorepo verify_all.sh scripts', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harnesskit-poly-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'products'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'products/verify_all.sh'), '#!/usr/bin/env bash\nexit 0\n');
+    const report = auditRepo(dir);
+    assert.ok(report.stack.languages.includes('polyglot'));
+    assert.equal(report.stack.testCommand, 'bash products/verify_all.sh');
+    assert.equal(report.maturityLevel, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

@@ -49,22 +49,43 @@ node harnesskit/bin/harnesskit.mjs graph /path/to/your-repo/.harness/graph.json
 
 ---
 
-## Included Local MCP Tools (`harnesskit mcp`)
-1. `harness_audit_repo` — Scores any repo (0–100, Level 0–7) and flags non-deterministic `CLAUDE.md` rule traps.
+## New in v1.1.0: Multi-Department Sub-Harnesses & Outcome Memory Loops
+Run an entire company OS inside one monorepo without leaking permissions or bloating context:
+```bash
+# Scaffold isolated engineering, marketing, finance & compliance sub-harnesses
+node harnesskit/bin/harnesskit.mjs subharness init /path/to/your-repo
+
+# Audit permission boundaries, <2 KB ICM context ceilings & JSONL memory logs
+node harnesskit/bin/harnesskit.mjs subharness validate /path/to/your-repo
+
+# Write verified task outcomes back to department memory for compounding learning
+node harnesskit/bin/harnesskit.mjs subharness log /path/to/your-repo \
+  --department marketing --task "Launch Wave 1" --outcome pass \
+  --metric "+18 trials" --lesson "Comparison pages outperformed generic posts 4:1"
+```
+
+---
+
+## Included Local MCP Tools (`harnesskit mcp` — 8 Tools)
+1. `harness_audit_repo` — Scores any repo (0–100, Level 0–7), detects polyglot monorepo `verify_all.sh` / `Makefile` setups, and flags non-deterministic `CLAUDE.md` rule traps.
 2. `harness_scaffold_repo` — Dry-run or scaffold the full Level 7 harness, loop, and DAG graph into a repo.
 3. `harness_validate_graph` — Validates `.harness/graph.json`, detects cycles, computes parallel waves, and returns a Mermaid diagram.
 4. `harness_check_convergence` — Evaluates loop convergence vs. stalled/oscillating error signatures.
 5. `harness_log_failure` — Logs Level 7 failure-layer attribution and reports recurring bottlenecks.
+6. `harness_scaffold_subharnesses` — Scaffolds isolated department sub-harnesses (`engineering`, `marketing`, `finance`, `compliance`) with `< 2 KB` ICM routers and `memory.jsonl` write-back logs.
+7. `harness_validate_subharnesses` — Verifies cross-department isolation (non-engineering read-only on code, `.env*` blocked everywhere) and ICM context budgets.
+8. `harness_log_outcome` — Appends structured task outcomes back to department memory and returns rolling pass rates + recent lessons.
 
 ---
 
-## HarnessKit Enterprise Pack ($49 One-Time — Commercial Org License)
-Ready to enforce Level 5–7 Harness Engineering automatically across every pull request?
+## HarnessKit Enterprise Pack ($49 One-Time — Commercial Org License · Updated for v1.1!)
+Ready to enforce Level 5–7 Harness Engineering & Multi-Department Sub-Harnesses automatically across every pull request?
 - **Drop-In GitHub Actions PR Drift Gate** (`harness-drift-gate.yml` + zero-dependency `ci-check.mjs`) — fails PRs that drop `.claude/settings.json` deny walls/Stop hooks, introduce unbacked `CLAUDE.md` rule traps, or break `.harness/graph.json` Evaluator separation.
 - **3 Validated Production DAG Execution Graphs:**
   1. `soc2-change-gate.graph.json` (SOC 2 Type II / ISO 42001 change-management DAG with dual approval)
   2. `security-review-gan.graph.json` (Anthropic-style Generator–Evaluator adversarial security review loop)
   3. `monorepo-overnight-migration.graph.json` (Budget-capped parallel multi-package migration DAG)
+- **NEW v1.1 Company-OS Sub-Harness Pack:** Production-hardened `.harness/subharnesses/` contracts for **Engineering**, **Marketing**, **Finance**, and **Compliance** with pre-wired approval gates, `< 2 KB` ICM routers, and memory feedback schemas.
 
 👉 **[Get HarnessKit Enterprise Pack — $49 One-Time (Stripe Checkout)](https://buy.stripe.com/eVq6oJ9lQ7rhdKB4NVdfG02)**
 

@@ -114,6 +114,20 @@ export function detectRepoStack(repoDir) {
     if (!stack.lintCommand) stack.lintCommand = 'cargo clippy -- -D warnings';
   }
 
+  // Polyglot monorepo verification script & Makefile detection (v1.1 field learning)
+  const monoScripts = ['verify_all.sh', 'products/verify_all.sh', 'scripts/verify_all.sh'];
+  for (const rel of monoScripts) {
+    if (fs.existsSync(path.join(repoDir, rel))) {
+      if (!stack.languages.includes('polyglot')) stack.languages.push('polyglot');
+      if (!stack.testCommand) stack.testCommand = `bash ${rel}`;
+      break;
+    }
+  }
+  const makefile = safeRead(path.join(repoDir, 'Makefile'));
+  if (makefile && /^test:/m.test(makefile)) {
+    if (!stack.testCommand) stack.testCommand = 'make test';
+  }
+
   return stack;
 }
 

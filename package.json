@@ -1,8 +1,8 @@
 {
   "name": "harnesskit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
-  "description": "Audit, scaffold & enforce Anthropic-style Agent Harnesses, Exit-Code-2 Verification Loops, and DAG Execution Graphs in any repository (CLI + Local MCP Server + Claude Plugin).",
+  "description": "Audit, scaffold & enforce Anthropic-style Agent Harnesses, Exit-Code-2 Verification Loops, DAG Execution Graphs & Multi-Department Sub-Harnesses with Memory Write-Back (CLI + 8-Tool Local MCP Server + Claude Plugin).",
   "bin": {
     "harnesskit": "./bin/harnesskit.mjs"
   },

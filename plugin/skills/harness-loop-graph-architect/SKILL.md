@@ -28,3 +28,11 @@ Prose instruction files are guidelines, not hard security walls. When auditing a
 - Keep tasks inside a **single bounded loop** whenever the work fits comfortably in one context window and one domain.
 - Promote to a **DAG execution graph** when independent workstreams can run concurrently or when a fresh-context evaluator must review the diff independently of the generator's conversation history.
 - Always verify topological acyclicity before execution and present parallel execution waves alongside a Mermaid `flowchart LR` diagram.
+
+## 4. Multi-Department Sub-Harnesses & Outcome Memory Loops
+When a single monorepo supports an entire company or multi-team operation, split responsibilities into isolated **department sub-harnesses** (for example: `engineering`, `marketing`, `finance`, and `compliance`):
+- **Least-Privilege Isolation:** Non-engineering sub-harnesses remain read-only on production source trees and database migrations; every sub-harness blocks environment/secret files and destructive operations behind deterministic deny rules.
+- **Modular Context Ceiling:** Keep each department's scoped context router under **2 KB** so sessions inherit global invariants without duplicating prose or bloating prompt tokens.
+- **Continuous Memory Write-Back:** After every completed, failed, or blocked task, record `{ task, outcome, metricDelta, lesson, nextRule }` into an append-only department memory log (`.harness/subharnesses/<dept>/memory.jsonl`). Future runs read recent lessons first so institutional judgment compounds over time.
+- **Polyglot Verification Hygiene:** In multi-language monorepos, maintain one unified root verification command covering every active product folder so newly added packages never silently escape verification gates.
+

@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.jsearsy/harnesskit",
-  "description": "Zero-dependency Harness, Loop & Graph Engineering MCP server — audits repos against Levels 0-7, scaffolds deterministic deny walls & exit-code-2 Stop-hook loops, and validates multi-agent DAGs.",
+  "description": "Zero-dependency Harness, Loop, DAG Graph & Multi-Department Sub-Harness MCP server (8 tools) — audits repos against Levels 0-7, scaffolds deny walls, Stop-hook loops, isolated department sub-harnesses & outcome-to-memory logs.",
   "repository": {
     "url": "https://github.com/jsearsy/harnesskit",
     "source": "github"
   },
-  "version": "1.0.3",
+  "version": "1.1.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@jsearsy/harnesskit",
-      "version": "1.0.3",
+      "version": "1.1.0",
       "transport": {
         "type": "stdio"
       }

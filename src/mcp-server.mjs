@@ -1,8 +1,8 @@
 /**
- * HarnessKit — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
+ * HarnessKit v1.1 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
  *
- * Exposes 5 deterministic Agent Harness, Verification Loop & DAG Graph tools
- * to Claude Code, Cursor, Windsurf, and Antigravity over standard MCP stdio.
+ * Exposes 8 deterministic Agent Harness, Verification Loop, DAG Graph, and
+ * Multi-Department Sub-Harness tools over standard MCP stdio.
  */
 
 import readline from 'node:readline';
@@ -10,17 +10,24 @@ import { auditRepo, formatAuditMarkdown } from './audit.mjs';
 import { scaffoldRepo } from './scaffold.mjs';
 import { validateGraphFile } from './graph.mjs';
 import { FAILURE_LAYERS, logFailureAttribution, recordLoopIteration } from './convergence.mjs';
+import {
+  DEFAULT_DEPARTMENTS,
+  VALID_OUTCOMES,
+  recordDepartmentOutcome,
+  scaffoldSubharnesses,
+  validateSubharnesses,
+} from './subharness.mjs';
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '1.0.0',
+  version: '1.1.0',
 };
 
 export const TOOLS = [
   {
     name: 'harness_audit_repo',
     description:
-      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Detects non-deterministic hard rules trapped in CLAUDE.md/AGENTS.md, missing deny walls, Stop hooks, circuit-breakers, DAG graphs, and failure ledgers.',
+      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Detects non-deterministic hard rules trapped in CLAUDE.md/AGENTS.md, polyglot monorepo scripts, missing deny walls, Stop hooks, circuit-breakers, DAG graphs, and failure ledgers.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -106,6 +113,53 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: 'harness_scaffold_subharnesses',
+    description:
+      'Scaffolds isolated multi-department sub-harnesses (engineering, marketing, finance, compliance) under .harness/subharnesses/<dept>/ with scoped permission contracts, <2 KB ICM CONTEXT.md routers, approval gates, and persistent memory.jsonl write-back logs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoDir: { type: 'string', description: 'Target repository root (defaults to cwd).' },
+        departments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: `List of department names (default: ${DEFAULT_DEPARTMENTS.join(', ')}).`,
+        },
+        dryRun: { type: 'boolean', description: 'Preview files without writing to disk.' },
+        force: { type: 'boolean', description: 'Overwrite existing sub-harness files.' },
+      },
+    },
+  },
+  {
+    name: 'harness_validate_subharnesses',
+    description:
+      'Audits .harness/subharnesses/ for permission isolation (ensuring non-engineering departments cannot write to src/ or migrations/ and every department blocks .env*), <2 KB ICM context ceilings, and valid memory.jsonl feedback logs.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoDir: { type: 'string', description: 'Target repository root (defaults to cwd).' },
+      },
+    },
+  },
+  {
+    name: 'harness_log_outcome',
+    description:
+      'Writes a structured department task outcome back to .harness/subharnesses/<dept>/memory.jsonl and returns rolling pass rate and recent lessons for continuous company-OS learning.',
+    inputSchema: {
+      type: 'object',
+      required: ['department', 'task', 'outcome'],
+      properties: {
+        repoDir: { type: 'string', description: 'Target repository root (defaults to cwd).' },
+        department: { type: 'string', description: 'Department name (e.g. engineering, marketing, finance, compliance).' },
+        task: { type: 'string', description: 'Short task title or ticket key.' },
+        outcome: { type: 'string', enum: VALID_OUTCOMES, description: 'Task result: pass, fail, or blocked.' },
+        metricDelta: { type: 'string', description: 'Optional quantitative impact (e.g. "+15 trials" or "10/10 tests pass").' },
+        lesson: { type: 'string', description: 'Key takeaway written back to department memory.' },
+        nextRule: { type: 'string', description: 'Optional rule or guardrail to enforce on future runs.' },
+      },
+    },
+  },
 ];
 
 export function handleToolCall(name, args = {}) {
@@ -147,6 +201,29 @@ export function handleToolCall(name, args = {}) {
       });
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }
+    case 'harness_scaffold_subharnesses': {
+      const res = scaffoldSubharnesses(args.repoDir || cwd, {
+        departments: args.departments,
+        dryRun: Boolean(args.dryRun),
+        force: Boolean(args.force),
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+    }
+    case 'harness_validate_subharnesses': {
+      const res = validateSubharnesses(args.repoDir || cwd);
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+    }
+    case 'harness_log_outcome': {
+      const res = recordDepartmentOutcome(args.repoDir || cwd, {
+        department: args.department,
+        task: args.task,
+        outcome: args.outcome,
+        metricDelta: args.metricDelta || '',
+        lesson: args.lesson || '',
+        nextRule: args.nextRule || '',
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+    }
     default:
       throw new Error(`Unknown MCP tool: ${name}`);
   }
@@ -156,7 +233,6 @@ export function handleJsonRpcMessage(msg) {
   if (!msg || typeof msg !== 'object') return null;
   const { id, method, params } = msg;
 
-  // Notifications have no id and expect no response
   if (id === undefined || id === null) {
     return null;
   }
