@@ -1,0 +1,22 @@
+{
+  "name": "repo-harness-architect",
+  "displayName": "Repo Harness & Loop-Graph Architect",
+  "version": "1.0.0",
+  "description": "Audits repositories against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Migrates non-deterministic CLAUDE.md rules into deterministic deny walls, scaffolds bounded Stop-hook verification loops, and designs multi-agent DAG execution graphs.",
+  "author": {
+    "name": "Hypnotic Assembly LLC",
+    "url": "https://github.com/jsearsy"
+  },
+  "homepage": "https://github.com/jsearsy/harnesskit#readme",
+  "repository": "https://github.com/jsearsy/harnesskit",
+  "license": "MIT",
+  "icon": "./.claude-plugin/icon.png",
+  "keywords": [
+    "agent-harness",
+    "harness-engineering",
+    "loop-engineering",
+    "graph-engineering",
+    "verification-loop",
+    "claude-code"
+  ]
+}
