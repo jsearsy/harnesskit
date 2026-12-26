@@ -4,7 +4,7 @@ description: Audit the current repository against Levels 0-7 of Harness, Loop & 
 Audit the current repository using the `harness-loop-graph-architect` methodology:
 
 1. Detect the repository's languages and available test, typecheck, and lint commands from its project manifests.
-2. Inspect project instruction files (if present) for **non-deterministic rule traps** — hard rules about secrets, migrations, destructive git operations, formatting, or mandatory test execution that are written only as prose guidelines instead of deterministic deny rules or hooks. Also note any root instruction file larger than 4 KiB.
+2. Inspect project instruction files (if present) for **non-deterministic rule traps** — hard rules about secrets, migrations, destructive git operations, formatting, or mandatory test execution that are written only as prose guidelines instead of deterministic permission boundaries or automated verification checks. Also note any root instruction file larger than 4 KiB.
 3. Check all 7 maturity layers:
    - **L1:** Runnable test/typecheck/lint commands.
    - **L2:** Deterministic permission deny walls and long-running handoff files (`.harness/features.json`, `.harness/progress.md`).

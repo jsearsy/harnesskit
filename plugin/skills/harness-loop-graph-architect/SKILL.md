@@ -1,6 +1,6 @@
 ---
 name: harness-loop-graph-architect
-description: Audits repositories against Levels 0-7 of Anthropic Harness Engineering, Loop Engineering, and Graph Engineering. Helps migrate non-deterministic prose rules out of project instruction files into deterministic deny walls and hooks, design bounded verification loops with oscillation circuit-breakers, and structure multi-agent DAG execution graphs with fresh-context evaluators and failure attribution.
+description: Audits repositories against Levels 0-7 of Anthropic Harness Engineering, Loop Engineering, and Graph Engineering. Helps migrate non-deterministic prose rules out of project instruction files into deterministic deny walls and automated verification checks, design bounded verification loops with oscillation circuit-breakers, and structure multi-agent DAG execution graphs with fresh-context evaluators and failure attribution.
 ---
 # Repo Harness, Loop & Graph Engineering Architect
 

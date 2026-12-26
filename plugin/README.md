@@ -13,7 +13,7 @@ Published by **Hypnotic Assembly LLC**.
 
 ## Privacy & Safety
 
-This plugin contains only Markdown guidance and runs strictly inside your Claude session. It makes zero network calls, stores no personal data, installs no packages, and never modifies system or Claude configuration files automatically.
+This plugin contains only Markdown guidance and runs strictly inside your Claude session. It makes zero network calls, stores no personal data, executes no external code, and never modifies repository or host configuration files automatically.
 
 ## Source Repository
 
