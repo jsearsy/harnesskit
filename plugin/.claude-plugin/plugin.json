@@ -1,7 +1,6 @@
 {
   "name": "repo-harness-architect",
-  "displayName": "Repo Harness & Loop-Graph Architect",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Read-only architectural advisor that audits repositories against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering, flags non-deterministic prose rule traps, drafts bounded verification-loop and multi-department sub-harness blueprints, and validates DAG execution graphs.",
   "author": {
     "name": "Hypnotic Assembly LLC",
@@ -9,10 +8,6 @@
   },
   "homepage": "https://github.com/jsearsy/harnesskit#readme",
   "repository": "https://github.com/jsearsy/harnesskit",
-  "documentationUrl": "https://github.com/jsearsy/harnesskit/blob/main/DOCS.md",
-  "supportUrl": "https://github.com/jsearsy/harnesskit/blob/main/SUPPORT.md",
-  "privacyPolicyUrl": "https://github.com/jsearsy/harnesskit/blob/main/PRIVACY.md",
-  "termsOfServiceUrl": "https://github.com/jsearsy/harnesskit/blob/main/TERMS.md",
   "license": "MIT",
   "icon": "./.claude-plugin/icon.png",
   "keywords": [
