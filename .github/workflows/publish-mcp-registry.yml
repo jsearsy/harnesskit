@@ -8,13 +8,55 @@ on:
 
 permissions:
   id-token: write
-  contents: read
+  contents: write
 
 jobs:
   publish-mcp-registry:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build deterministic MCPB bundle & verify SHA-256 matches server.json
+        id: mcpb
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          BUNDLE="/tmp/harnesskit-${VERSION}.mcpb"
+          node scripts/build-mcpb.mjs "$BUNDLE"
+          ACTUAL_SHA=$(sha256sum "$BUNDLE" | awk '{print $1}')
+          EXPECTED_SHA=$(node -p "require('./server.json').packages[0].fileSha256")
+          echo "Actual SHA-256:   $ACTUAL_SHA"
+          echo "Expected SHA-256: $EXPECTED_SHA"
+          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+            echo "ERROR: Built MCPB SHA-256 does not match server.json!" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "bundle=$BUNDLE" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure GitHub Release v${{ steps.mcpb.outputs.version }} exists with MCPB asset attached
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.mcpb.outputs.version }}"
+          BUNDLE="${{ steps.mcpb.outputs.bundle }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$BUNDLE" --clobber
+          else
+            gh release create "$TAG" "$BUNDLE" \
+              --target main \
+              --title "HarnessKit ${TAG} — Progressive Cold-Start (L4→L6→L7), Enforced Sub-Harnesses & Zero-NPM MCPB Bundle" \
+              --generate-notes
+          fi
+          ASSET_URL=$(node -p "require('./server.json').packages[0].identifier")
+          echo "Verifying public release asset URL: $ASSET_URL"
+          curl -fsSI "$ASSET_URL" | head -n 5
 
       - name: Install mcp-publisher CLI
         run: |
