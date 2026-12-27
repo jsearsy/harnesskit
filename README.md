@@ -8,28 +8,97 @@ Most developers run AI coding agents the slow, painful way: watching every turn,
 
 ## The Problem
 
-- **You spend half your session babysitting and clicking "Allow."** Without hard boundaries, you either hover over every tool call or look away for two minutes and find an agent reading `.env` or running `git push --force` after context compaction wiped your prompt rules.
-- **Stuck loops quietly burn your tokens and personal time.** Agents happily retry the same failing test ten times (or oscillate `A → B → A → B` while timestamps make every failure look brand-new), and if a naive stop hook gives up with `exit 0`, CI thinks broken code passed.
-- **Parallel agents ship half-checked work.** Once you split tasks across multiple agents, circular dependencies sneak in and code gets marked "done" without an independent reviewer ever checking it.
-- **Rolling your own harness feels like a weekend detour, and frameworks hijack your repo.** Every codebase has its own test runner and quirks. Nobody wants 30 boilerplate files, cloud phone-home scripts, or a tool that wipes their hand-commented `.claude/settings.json`.
+<details>
+<summary><strong>You spend half your session babysitting and clicking "Allow."</strong></summary>
+
+Without hard boundaries, you either hover over every tool call or look away for two minutes and find an agent reading `.env` or running `git push --force` after context compaction wiped your prompt rules.
+
+</details>
+
+<details>
+<summary><strong>Stuck loops quietly burn your tokens and personal time.</strong></summary>
+
+Agents happily retry the same failing test ten times (or oscillate `A → B → A → B` while timestamps make every failure look brand-new), and if a naive stop hook gives up with `exit 0`, CI thinks broken code passed.
+
+</details>
+
+<details>
+<summary><strong>Parallel agents ship half-checked work.</strong></summary>
+
+Once you split tasks across multiple agents, circular dependencies sneak in and code gets marked "done" without an independent reviewer ever checking it.
+
+</details>
+
+<details>
+<summary><strong>Rolling your own harness feels like a weekend detour, and frameworks hijack your repo.</strong></summary>
+
+Every codebase has its own test runner and quirks. Nobody wants 30 boilerplate files, cloud phone-home scripts, or a tool that wipes their hand-commented `.claude/settings.json`.
+
+</details>
 
 ## Why a Harness Pays for Itself
 
-- **Get your hours back and walk away with confidence.** Deterministic boundaries and automatic test verification replace constant babysitting, so you can kick off real engineering work and come back to verified changes instead of clicking "Allow" all afternoon.
-- **Cut wasted token spend immediately.** Circuit-broken loops catch repeating errors and `A → B → A → B` oscillations fast instead of quietly burning API credits on dead-end retries.
-- **Ship cleaner PRs with fewer rollbacks.** Agents verify against *your* real test suite before finishing. When you scale to parallel agents, dependency graphs and independent review gates catch gaps before they ever reach your PR queue.
-- **Zero-lock-in ROI in two minutes.** Start with 2 plain, reversible files tailored to your existing repo: no framework rewrite, no runtime dependencies, and no complexity tax for features you don't need yet.
+<details>
+<summary><strong>Get your hours back and walk away with confidence.</strong></summary>
+
+Deterministic boundaries and automatic test verification replace constant babysitting, so you can kick off real engineering work and come back to verified changes instead of clicking "Allow" all afternoon.
+
+</details>
+
+<details>
+<summary><strong>Cut wasted token spend immediately.</strong></summary>
+
+Circuit-broken loops catch repeating errors and `A → B → A → B` oscillations fast instead of quietly burning API credits on dead-end retries.
+
+</details>
+
+<details>
+<summary><strong>Ship cleaner PRs with fewer rollbacks.</strong></summary>
+
+Agents verify against *your* real test suite before finishing. When you scale to parallel agents, dependency graphs and independent review gates catch gaps before they ever reach your PR queue.
+
+</details>
+
+<details>
+<summary><strong>Zero-lock-in ROI in two minutes.</strong></summary>
+
+Start with 2 plain, reversible files tailored to your existing repo: no framework rewrite, no runtime dependencies, and no complexity tax for features you don't need yet.
+
+</details>
 
 ## How HarnessKit Makes It Work
 
-- **Turns wishful instructions into real deny walls:** Merges `.env*` secret blocks and destructive-command rules directly into `.claude/settings.json` with a JSONC-safe merger and automatic backup, keeping every comment and existing rule intact.
-- **Wraps *your* test command in a circuit breaker that doesn't lie to CI:** Scaffolds `.harness/verify-loop.mjs` for your stack (`npm test`, `pytest`, `cargo test`, or any `HARNESS_VERIFY_CMD` / `.harness/verify.cmd`). Strips volatile output (ANSI codes, timestamps, durations, hex addresses, `/tmp` paths) before hashing failures so `3×` stalls and `A → B → A → B` oscillations trip fast, stay isolated per task/worktree, and always exit non-zero in CI.
-- **Enforces dependency order and independent review gates:** `graph` catches cycles, duplicate IDs, and missing dependencies, prints parallel execution waves + Mermaid diagrams, and (`--strict-gates`) exits `1` if any deliverable skips an independent `evaluator` and approval `gate`.
-- **Diagnoses your repo honestly before changing a byte:** `audit` separates *configured* guardrails from *verified* execution evidence and catches unguarded rules hiding in `CLAUDE.md`, `**/CONTEXT.md`, or `.agents/rules/*.md`:
+<details>
+<summary><strong>Turns wishful instructions into real deny walls.</strong></summary>
+
+Merges `.env*` secret blocks and destructive-command rules directly into `.claude/settings.json` with a JSONC-safe merger and automatic backup, keeping every comment and existing rule intact.
+
+</details>
+
+<details>
+<summary><strong>Wraps your test command in a circuit breaker that doesn't lie to CI.</strong></summary>
+
+Scaffolds `.harness/verify-loop.mjs` for your stack (`npm test`, `pytest`, `cargo test`, or any `HARNESS_VERIFY_CMD` / `.harness/verify.cmd`). Strips volatile output (ANSI codes, timestamps, durations, hex addresses, `/tmp` paths) before hashing failures so `3×` stalls and `A → B → A → B` oscillations trip fast, stay isolated per task/worktree, and always exit non-zero in CI.
+
+</details>
+
+<details>
+<summary><strong>Enforces dependency order and independent review gates.</strong></summary>
+
+`graph` catches cycles, duplicate IDs, and missing dependencies, prints parallel execution waves + Mermaid diagrams, and (`--strict-gates`) exits `1` if any deliverable skips an independent `evaluator` and approval `gate`.
+
+</details>
+
+<details>
+<summary><strong>Diagnoses your repo honestly before changing a byte.</strong></summary>
+
+`audit` separates *configured* guardrails from *verified* execution evidence and catches unguarded rules hiding in `CLAUDE.md`, `**/CONTEXT.md`, or `.agents/rules/*.md`:
 
 ```text
 Stack: javascript (npm test) | Configured: 1 | Verified: 1 | Unverified: 0 | Rule traps: 2 | Warnings: 0
 ```
+
+</details>
 
 ## Try It in 10 Seconds (Zero Files Touched)
 
