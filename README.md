@@ -1,118 +1,123 @@
 # HarnessKit
 
-Deterministic guardrails, bounded test-verification loops, and dependency-graph checks for AI coding agents. Pure Node.js 22+ ESM, zero runtime dependencies, 100% local.
+Deterministic guardrails, strict test-verification loops, and task-DAG gate validation for AI coding agents.
+
+**Runtime guarantees:** `0` npm dependencies (Node.js 22+ ESM) · `0` network calls · `0` telemetry · read-only by default (`audit`, `graph`, `mcp`, `--dry-run`) · JSONC-safe config merge with backup · Windows/macOS/Linux portable.
+
+## Evaluate in 10 Seconds (Read-Only, Zero Files Touched)
+
+```bash
+git clone https://github.com/jsearsy/harnesskit.git /tmp/harnesskit
+node /tmp/harnesskit/bin/harnesskit.mjs audit . --json
+node /tmp/harnesskit/bin/harnesskit.mjs init . --minimal --dry-run --json
+```
+
+Both commands run offline, execute no repo code, and modify `0` bytes.
 
 ## The Problem
 
-- **Markdown rules are advisory.** Writing "never read `.env`" or "run tests before finishing" in `CLAUDE.md` does not stop an agent from ignoring it.
-- **Unbounded retry loops waste tokens — and naive breakers lie to CI.** An agent stuck on the same failing test spins until stopped, while a hook that exits `0` when giving up tricks CI into thinking checks passed.
-- **Scaffolding tools clobber existing config.** Adding agent hooks to a repository with JSONC comments or custom `.claude/settings.json` rules should preserve what you already have.
-- **Multi-agent workflows skip verification.** Parallel tasks need an explicit DAG so nothing finishes without passing an independent reviewer and gate.
+- **Markdown instructions are advisory.** Putting "never read `.env`" or "run tests before pushing" in `CLAUDE.md` does not enforce it.
+- **Retry loops either spin forever or lie to CI.** Timing/PID jitter hides repeating test failures, and Stop hooks that exit `0` when giving up cause CI runners to report green on broken code.
+- **Config writers clobber existing setups.** Merging hooks into `.claude/settings.json` with JSONC comments or custom rules should never drop existing entries.
+- **Parallel agent plans skip review gates.** Multi-agent task lists need an acyclic graph where terminal tasks cannot bypass an independent reviewer and gate.
 
-## What HarnessKit Does
+## Adopt Only What You Need
 
-- **Deterministic deny walls:** Merges `.env*` and destructive-command deny rules into `.claude/settings.json` without stripping JSONC comments, trailing commas, or existing rules.
-- **Strict verification loop:** Generates `.harness/verify-loop.mjs` with normalized output hashing (so timing/PID jitter still trips oscillation detection), strict non-zero CI exits by default, and a separate `--claude-stop-adapter` mode with per-task state isolation.
-- **Task DAG validation:** Checks `.harness/graph.json` for cycles, computes parallel execution waves, outputs Mermaid diagrams, and enforces `--strict-gates` reachability so every terminal task depends on an independent evaluator and approval gate.
-- **Read-only-default local MCP server & repo audit:** Inspects a repo's configured vs. verified checks (`harnesskit audit`) and serves read-only tools over stdio (`harnesskit mcp`), requiring explicit `--allow-writes` for mutating tools.
+HarnessKit is modular — adopt a single primitive without buying into the rest.
 
-## Quick Start
+| Need | Command | Files touched | Reversible |
+| --- | --- | ---: | --- |
+| Read-only repo audit (Configured vs. Verified) | `node bin/harnesskit.mjs audit <dir> --json` | `0` | N/A |
+| Deny walls + strict test loop only | `node bin/harnesskit.mjs init <dir> --minimal` | `2` | Delete 2 files (backup kept) |
+| Starter safety net (+ progress handoff + `.gitignore`) | `node bin/harnesskit.mjs quickstart <dir>` | `5` | Preview via `--dry-run` |
+| Multi-agent DAG validation + wave order + Mermaid | `node bin/harnesskit.mjs graph <file> --strict-gates --json` | `0` | N/A |
+| Team DAG + read-only reviewer agent | `node bin/harnesskit.mjs upgrade <dir> --tier team` | `+5` | Never overwrites customized files |
+| Local stdio MCP tools (read-only by default) | `node bin/harnesskit.mjs mcp` | `0` | Write tools disabled unless `--allow-writes` |
 
-Requires **Node.js 22+**. No `npm install` needed.
+## Usage
 
-```bash
-git clone https://github.com/jsearsy/harnesskit.git
-```
+### 1. Audit a Repo (`audit`)
 
-### 1. Minimal Setup (2 files, zero ceremony)
-
-Installs only `.claude/settings.json` (JSONC-safe merge) and `.harness/verify-loop.mjs`:
-
-```bash
-node harnesskit/bin/harnesskit.mjs init /path/to/your-repo --minimal
-```
-
-### 2. Starter Setup
-
-Adds `.harness/progress.md`, `.harness/operator.local.json.example`, and `.gitignore` rules for local state files:
+Separates **configured** guardrails from **verified** execution evidence, validates `.harness/graph.json` directly for cycles, and scans nested instruction files (`**/CONTEXT.md`, `.agents/rules/*.md`) for unguarded rules:
 
 ```bash
-node harnesskit/bin/harnesskit.mjs quickstart /path/to/your-repo
+node bin/harnesskit.mjs audit /path/to/repo --summary
+node bin/harnesskit.mjs audit /path/to/repo --strict-gates --json
 ```
 
-### 3. Team Setup (DAG + Reviewer Agent)
+### 2. Strict Verification Loop (`.harness/verify-loop.mjs`)
 
-Adds `.harness/graph.json`, `.harness/features.json`, `.harness/init.sh`, and separate builder/reviewer agent definitions without overwriting customized files:
+Strips ANSI codes, durations, timestamps, hex addresses, and `/tmp` paths before hashing failure output so repeating errors trip the circuit breaker reliably.
+
+- **Default (`--strict`)**: Safe for CI and pre-push hooks — **always exits non-zero** on failure, timeout, missing test command, or tripped breaker.
+- **Claude Stop-hook adapter (`--claude-stop-adapter`)**: Isolated per-task state (`.harness/loop-state.<taskId>.json`) with explicit `FAILED_BREAKER_TRIPPED` status; emits the bounded stop-release signal only in adapter mode.
+- **Explicit command override**: Set `HARNESS_VERIFY_CMD` or write `.harness/verify.cmd` (auto-detection never silently passes when no test runner is found).
 
 ```bash
-node harnesskit/bin/harnesskit.mjs upgrade /path/to/your-repo --tier team
+# Strict CI / pre-push (default)
+node .harness/verify-loop.mjs --strict
+
+# Override test command explicitly
+HARNESS_VERIFY_CMD="cargo test --workspace" node .harness/verify-loop.mjs --strict
+
+# Claude Code Stop-hook mode with per-task state isolation
+node .harness/verify-loop.mjs --claude-stop-adapter --task-id task-42
+
+# Clear a tripped breaker after fixing the root cause
+node .harness/verify-loop.mjs --reset-breaker
 ```
 
-### Claude Code Plugin
+### 3. Validate a Multi-Agent Task Graph (`graph`)
+
+Checks missing dependencies, duplicate IDs, and cycles, computes parallel waves + Mermaid output, and with `--strict-gates` verifies every terminal node is topologically downstream of an `evaluator` and approval `gate`:
+
+```bash
+node bin/harnesskit.mjs graph /path/to/repo/.harness/graph.json --strict-gates --json
+```
+
+### 4. Local Stdio MCP Server (`mcp`)
+
+Starts **read-only by default**, exposing only 4 non-mutating inspection tools (`harness_audit_repo`, `harness_validate_graph`, `harness_validate_subharnesses`, `harness_export_snapshot` in memory):
+
+```bash
+# Read-only (default — safe to attach to any agent)
+node bin/harnesskit.mjs mcp
+
+# Explicit opt-in to file-writing tools
+node bin/harnesskit.mjs mcp --allow-writes
+```
+
+### 5. Allowlist-Only Snapshots (`snapshot`)
+
+Exports totals, task IDs, and check status while omitting raw memory/lesson/failure prose by default:
+
+```bash
+node bin/harnesskit.mjs snapshot /path/to/repo --stdout --json
+# Opt in to raw lesson/failure text:
+node bin/harnesskit.mjs snapshot /path/to/repo --include-lessons
+```
+
+### 6. Claude Code Plugin
 
 ```text
 /plugin marketplace add jsearsy/harnesskit
 /plugin install harnesskit@harnesskit
 ```
 
-## Usage
+## Exit Code Contract
 
-### Audit a Repository
+| Command | `0` | `1` | `2` |
+| --- | --- | --- | --- |
+| `verify-loop.mjs --strict` | Tests passed | Failure, timeout, unconfigured cmd, or tripped breaker | — |
+| `verify-loop.mjs --claude-stop-adapter` | Passed or breaker released (check `status` in `loop-state.<id>.json`) | Fatal/config error | Retry requested (bounded) |
+| `graph <file> --strict-gates` | Acyclic + all terminal nodes gated | Cycle, missing dep, or ungated terminal node | — |
+| `audit` / `init --dry-run` | Valid execution (inspect JSON payload) | Invalid args or parse error | — |
 
-Inspects configured guardrails vs. verified execution evidence, checks `.harness/graph.json` for cycles, and scans instruction files for unguarded rules:
+## What HarnessKit Does NOT Do
 
-```bash
-node harnesskit/bin/harnesskit.mjs audit /path/to/your-repo --summary
-node harnesskit/bin/harnesskit.mjs audit /path/to/your-repo --json
-```
-
-### Run the Verification Loop
-
-Default mode (`--strict`) **always exits non-zero** on test failure, timeout, missing test command, or a tripped circuit breaker — safe for CI and pre-push hooks:
-
-```bash
-# Strict CI / pre-push mode (default)
-node .harness/verify-loop.mjs --strict
-
-# Override auto-detected test command (or put the command in .harness/verify.cmd)
-HARNESS_VERIFY_CMD="cargo test --workspace" node .harness/verify-loop.mjs --strict
-
-# Claude Code Stop-hook mode with isolated per-task state (.harness/loop-state.<id>.json)
-node .harness/verify-loop.mjs --claude-stop-adapter --task-id task-42
-
-# Clear a tripped circuit breaker after fixing the root cause
-node .harness/verify-loop.mjs --reset-breaker
-```
-
-### Validate a Multi-Agent Task Graph
-
-Detects cycles and missing dependencies, prints parallel execution waves, and (with `--strict-gates`) exits `1` if any terminal node bypasses an `evaluator` or `gate`:
-
-```bash
-node harnesskit/bin/harnesskit.mjs graph /path/to/your-repo/.harness/graph.json --strict-gates
-```
-
-### Run the Local MCP Server
-
-Runs over stdio in **read-only mode** by default (`harness_audit_repo`, `harness_validate_graph`, `harness_validate_subharnesses`, `harness_export_snapshot`):
-
-```bash
-# Read-only (default)
-node harnesskit/bin/harnesskit.mjs mcp
-
-# Opt in to file-writing tools (init, upgrade, convergence, logging)
-node harnesskit/bin/harnesskit.mjs mcp --allow-writes
-```
-
-### Export a Local Snapshot
-
-Exports allowlisted totals, task IDs, and check status (omitting raw lesson/issue prose by default):
-
-```bash
-node harnesskit/bin/harnesskit.mjs snapshot /path/to/your-repo
-# Include raw memory/failure text explicitly:
-node harnesskit/bin/harnesskit.mjs snapshot /path/to/your-repo --include-lessons
-```
+- **Does not spawn agents or replace your orchestrator.** `graph` validates dependencies and outputs parallel waves; your coordinator executes them.
+- **Does not execute arbitrary project code during `audit`.** Audit inspects configuration, graph validity, and recorded verification artifacts separately.
+- **Does not phone home or store secrets.** Zero network calls; local `.harness/operator.local.json` and state files are auto-gitignored and excluded from snapshots.
 
 ---
 
