@@ -1,40 +1,39 @@
 # HarnessKit
 
-**Stop babysitting your AI coding agent—build a custom harness for your repo in 2 files, not a weekend detour.**
+**Stop babysitting your AI coding agent. Build a custom harness for your repo in 2 files, not a weekend detour.**
 
-Most developers run AI coding agents the slow, painful way: watching every turn, clicking "Allow" on repeat, burning tokens in stuck retry loops, and cleaning up half-checked work because they don't have a harness built for their repo yet. HarnessKit helps you—or your coding agent reading this README—inspect your codebase as-is and assemble only the guardrails, test loops, and review gates your stack actually needs.
+Most developers run AI coding agents the slow, painful way: watching every turn, clicking "Allow" on repeat, burning tokens in stuck retry loops, and cleaning up half-checked work because they don't have a harness built for their repo yet. HarnessKit helps you (or your coding agent reading this README) inspect your codebase as-is and assemble only the guardrails, test loops, and review gates your stack actually needs.
 
 **Runtime guarantees:** `0` npm dependencies (Node.js 22+ ESM) · `0` network calls · `0` telemetry · read-only by default (`audit`, `graph`, `mcp`, `--dry-run`) · JSONC-safe config merge with backup · Windows/macOS/Linux portable.
 
 ## The Problem
 
 - **You spend half your session babysitting and clicking "Allow."** Without hard boundaries, you either hover over every tool call or look away for two minutes and find an agent reading `.env` or running `git push --force` after context compaction wiped your prompt rules.
-- **Stuck loops quietly burn your tokens and personal time.** Agents happily retry the same failing test ten times (or oscillate `A → B → A → B` while timestamps make every failure look brand-new)—and if a naive stop hook gives up with `exit 0`, CI thinks broken code passed.
+- **Stuck loops quietly burn your tokens and personal time.** Agents happily retry the same failing test ten times (or oscillate `A → B → A → B` while timestamps make every failure look brand-new), and if a naive stop hook gives up with `exit 0`, CI thinks broken code passed.
 - **Parallel agents ship half-checked work.** Once you split tasks across multiple agents, circular dependencies sneak in and code gets marked "done" without an independent reviewer ever checking it.
-- **Rolling your own harness feels like a weekend detour—and frameworks hijack your repo.** Every codebase has its own test runner and quirks. Nobody wants 30 boilerplate files, cloud phone-home scripts, or a tool that wipes their hand-commented `.claude/settings.json`.
+- **Rolling your own harness feels like a weekend detour, and frameworks hijack your repo.** Every codebase has its own test runner and quirks. Nobody wants 30 boilerplate files, cloud phone-home scripts, or a tool that wipes their hand-commented `.claude/settings.json`.
 
 ## Why a Harness Pays for Itself
 
-- **Get your hours back—walk away with confidence.** Deterministic boundaries and automatic test verification replace constant babysitting, so you can kick off real engineering work and come back to verified changes instead of clicking "Allow" all afternoon.
+- **Get your hours back and walk away with confidence.** Deterministic boundaries and automatic test verification replace constant babysitting, so you can kick off real engineering work and come back to verified changes instead of clicking "Allow" all afternoon.
 - **Cut wasted token spend immediately.** Circuit-broken loops catch repeating errors and `A → B → A → B` oscillations fast instead of quietly burning API credits on dead-end retries.
-- **Ship cleaner PRs with fewer rollbacks.** Agents verify against *your* real test suite before finishing—and when you scale to parallel agents, dependency graphs and independent review gates catch gaps before they ever reach your PR queue.
-- **Zero-lock-in ROI in two minutes.** Start with 2 plain, reversible files tailored to your existing repo—no framework rewrite, no runtime dependencies, and no paying a complexity tax for features you don't need yet.
+- **Ship cleaner PRs with fewer rollbacks.** Agents verify against *your* real test suite before finishing. When you scale to parallel agents, dependency graphs and independent review gates catch gaps before they ever reach your PR queue.
+- **Zero-lock-in ROI in two minutes.** Start with 2 plain, reversible files tailored to your existing repo: no framework rewrite, no runtime dependencies, and no complexity tax for features you don't need yet.
 
 ## How HarnessKit Makes It Work
 
-- **Turns wishful instructions into real deny walls:** Merges `.env*` secret blocks and destructive-command rules directly into `.claude/settings.json` with a JSONC-safe merger and automatic backup—keeping every comment and existing rule intact.
+- **Turns wishful instructions into real deny walls:** Merges `.env*` secret blocks and destructive-command rules directly into `.claude/settings.json` with a JSONC-safe merger and automatic backup, keeping every comment and existing rule intact.
 - **Wraps *your* test command in a circuit breaker that doesn't lie to CI:** Scaffolds `.harness/verify-loop.mjs` for your stack (`npm test`, `pytest`, `cargo test`, or any `HARNESS_VERIFY_CMD` / `.harness/verify.cmd`). Strips volatile output (ANSI codes, timestamps, durations, hex addresses, `/tmp` paths) before hashing failures so `3×` stalls and `A → B → A → B` oscillations trip fast, stay isolated per task/worktree, and always exit non-zero in CI.
 - **Enforces dependency order and independent review gates:** `graph` catches cycles, duplicate IDs, and missing dependencies, prints parallel execution waves + Mermaid diagrams, and (`--strict-gates`) exits `1` if any deliverable skips an independent `evaluator` and approval `gate`.
 - **Diagnoses your repo honestly before changing a byte:** `audit` separates *configured* guardrails from *verified* execution evidence and catches unguarded rules hiding in `CLAUDE.md`, `**/CONTEXT.md`, or `.agents/rules/*.md`:
 
 ```text
-HarnessKit Audit Summary — Level 1 — Harness: Hands (5/100)
 Stack: javascript (npm test) | Configured: 1 | Verified: 1 | Unverified: 0 | Rule traps: 2 | Warnings: 0
 ```
 
 ## Try It in 10 Seconds (Zero Files Touched)
 
-Run a read-only scan yourself—or paste this repo URL to your coding agent and ask it to audit your repo and preview a 2-file harness with you:
+Run a read-only scan yourself, or paste this repo URL to your coding agent and ask it to audit your repo and preview a 2-file harness with you:
 
 ```bash
 git clone https://github.com/jsearsy/harnesskit.git /tmp/harnesskit
@@ -52,7 +51,7 @@ node /tmp/harnesskit/bin/harnesskit.mjs init . --minimal --dry-run --json
 
 ## Build at Your Own Pace (Pick Only What Fits)
 
-Start with 2 files and stop there—or layer up only when your workflow calls for it.
+Start with 2 files and stop there, or layer up only when your workflow calls for it.
 
 | Goal | Command | Files touched | Reversible |
 | --- | --- | ---: | --- |
@@ -78,7 +77,7 @@ node bin/harnesskit.mjs init /path/to/repo --minimal
 
 ### 2. Circuit-Broken Verification Loop (`.harness/verify-loop.mjs`)
 
-- **Strict CI / pre-push (`--strict`, default):** Always exits non-zero on failure, unconfigured test command, timeout, or tripped breaker—safe for CI and git hooks.
+- **Strict CI / pre-push (`--strict`, default):** Always exits non-zero on failure, unconfigured test command, timeout, or tripped breaker, making it safe for CI and git hooks.
 - **Claude Stop-hook adapter (`--claude-stop-adapter`):** Isolates per-task state (`.harness/loop-state.<taskId>.json`), persists `FAILED_BREAKER_TRIPPED`, and emits Claude's single bounded stop-release only in adapter mode.
 - **Custom command override:** Set `HARNESS_VERIFY_CMD` or write `.harness/verify.cmd`. If no test runner is detected, it fails closed instead of silently passing.
 
@@ -122,12 +121,12 @@ node bin/harnesskit.mjs snapshot /path/to/repo --stdout --json
 | --- | --- | --- | --- |
 | `verify-loop.mjs --strict` | Tests passed (or `--reset-breaker`) | Breaker tripped (stalled, oscillating, max retries, timeout) | Verification failed or test command unconfigured |
 | `verify-loop.mjs --claude-stop-adapter` | Passed, or single bounded breaker release (check `status` in `loop-state.<id>.json`) | Fatal/config error | Retry requested, unconfigured command, or already-tripped re-run |
-| `graph <file> --strict-gates` | Acyclic + all terminal nodes gated | Cycle, duplicate ID, missing dep, or ungated terminal node | — |
-| `audit` / `init --dry-run` | Valid execution (inspect JSON payload) | Invalid args or parse error | — |
+| `graph <file> --strict-gates` | Acyclic + all terminal nodes gated | Cycle, duplicate ID, missing dep, or ungated terminal node | N/A |
+| `audit` / `init --dry-run` | Valid execution (inspect JSON payload) | Invalid args or parse error | N/A |
 
 ## What HarnessKit Does NOT Do
 
-- **Does not force a one-size-fits-all framework.** Keep your stack, directory layout, and `.claude/settings.json` comments—adopt 2 files or stop after `audit`.
+- **Does not force a one-size-fits-all framework.** Keep your stack, directory layout, and `.claude/settings.json` comments. Adopt 2 files or stop after `audit`.
 - **Does not spawn agents or replace your orchestrator.** `graph` validates dependencies and prints parallel waves; your coordinator runs them.
 - **Does not execute project code during `audit`.** Audits inspect configuration, graph topology, and recorded evidence separately.
 - **Does not phone home or collect secrets.** Local `.harness/operator.local.json` and loop-state files are auto-gitignored and excluded from snapshots.
@@ -136,4 +135,4 @@ node bin/harnesskit.mjs snapshot /path/to/repo --stdout --json
 
 ## License
 
-MIT © 2026–2027 Hypnotic Assembly LLC. Companion tools: [HarnessKit Visual HUD](https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/) · [TokenGuard IDE](https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide) · [LicenseDrift CI](https://github.com/marketplace/actions/licensedrift-ci-anti-ai-mitnc-1-0-guard)
+MIT © 2026-2027 Hypnotic Assembly LLC. Companion tools: [HarnessKit Visual HUD](https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/) · [TokenGuard IDE](https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide) · [LicenseDrift CI](https://github.com/marketplace/actions/licensedrift-ci-anti-ai-mitnc-1-0-guard)
