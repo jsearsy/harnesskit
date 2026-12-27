@@ -274,10 +274,12 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   assert.equal(market.plugins[0].name, 'harnesskit');
   assert.equal(market.plugins[0].version, '1.2.0');
   assert.equal(dirPlugin.name, 'repo-harness-architect');
-  assert.equal(dirPlugin.version, '1.2.0');
+  assert.equal(dirPlugin.displayName, 'Repo Harness & Loop-Graph Architect');
+  assert.equal(dirPlugin.version, '1.2.1');
   assert.deepEqual(Object.keys(dirPlugin).sort(), [
     'author',
     'description',
+    'displayName',
     'homepage',
     'icon',
     'keywords',
