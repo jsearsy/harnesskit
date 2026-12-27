@@ -51,7 +51,7 @@ jobs:
           else
             gh release create "$TAG" "$BUNDLE" \
               --target main \
-              --title "HarnessKit ${TAG} — Progressive Cold-Start (L4→L6→L7), Enforced Sub-Harnesses & Zero-NPM MCPB Bundle" \
+              --title "HarnessKit Core ${TAG} — Strict CI Verifier, Topological DAG Gates, JSONC Merge, Read-Only MCP & Allowlist Snapshots" \
               --generate-notes
           fi
           ASSET_URL=$(node -p "require('./server.json').packages[0].identifier")
