@@ -30,20 +30,31 @@ import { exportHudSnapshot } from './snapshot.mjs';
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '1.2.3',
+  version: '1.3.0',
 };
+
+export const READ_ONLY_TOOL_NAMES = new Set([
+  'harness_audit_repo',
+  'harness_validate_graph',
+  'harness_validate_subharnesses',
+  'harness_export_snapshot',
+]);
 
 export const TOOLS = [
   {
     name: 'harness_audit_repo',
     description:
-      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Detects non-deterministic hard rules trapped in CLAUDE.md/AGENTS.md, un-gitignored .harness/operator.local.json leaks, missing deny walls, Stop hooks, circuit-breakers, DAG graphs, native .claude/agents/<dept>.md definitions, and runtime delegation evidence.',
+      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Validates .harness/graph.json acyclicity & gate reachability, exposes Configured vs. Verified capabilities, scans nested CONTEXT.md/.agents/rules/*.md traps, and enforces delivered-only sub-harness accounting.',
     inputSchema: {
       type: 'object',
       properties: {
         repoDir: {
           type: 'string',
           description: 'Absolute or relative path to the target repository directory (defaults to current working directory).',
+        },
+        strictGates: {
+          type: 'boolean',
+          description: 'If true, fail graph validation whenever any terminal path bypasses an independent evaluator or approval gate.',
         },
         format: {
           type: 'string',
@@ -134,6 +145,11 @@ export const TOOLS = [
           enum: VALID_TIERS,
           description: 'Optional progressive tier: starter (L4), team (L6), or org (L7).',
         },
+        preset: {
+          type: 'string',
+          enum: Object.keys(SUBHARNESS_PRESETS),
+          description: 'Optional org preset (e.g. "flywheel-org" or "c-suite" for multi-department org scaffolding).',
+        },
         dryRun: {
           type: 'boolean',
           description: 'If true, preview files without modifying disk.',
@@ -148,13 +164,17 @@ export const TOOLS = [
   {
     name: 'harness_validate_graph',
     description:
-      'Validates a .harness/graph.json DAG execution graph: detects dependency cycles, checks Generator-Evaluator separation and human gates, computes parallel execution waves, and renders a Mermaid flowchart.',
+      'Validates a .harness/graph.json DAG execution graph: detects dependency cycles, checks topological evaluator & gate reachability (rejecting disconnected side-branch gates under strictGates), computes parallel execution waves, and renders a Mermaid flowchart.',
     inputSchema: {
       type: 'object',
       properties: {
         graphPath: {
           type: 'string',
           description: 'Path to graph JSON file (defaults to .harness/graph.json).',
+        },
+        strictGates: {
+          type: 'boolean',
+          description: 'If true, fail whenever any terminal node bypasses an evaluator or approval/human gate.',
         },
       },
     },
@@ -171,6 +191,8 @@ export const TOOLS = [
         command: { type: 'string', description: 'Verification command executed (e.g. npm test).' },
         exitCode: { type: 'integer', description: 'Exit code returned by verification command.' },
         output: { type: 'string', description: 'Truncated stdout/stderr diagnostic output.' },
+        taskId: { type: 'string', description: 'Optional per-task/worktree state identifier.' },
+        strict: { type: 'boolean', description: 'If true, always return non-zero on failure or tripped breaker.' },
         maxIterations: { type: 'integer', description: 'Hard max iterations cap (default 8).' },
         maxSameError: { type: 'integer', description: 'Max consecutive identical error hashes (default 3).' },
       },
@@ -250,7 +272,7 @@ export const TOOLS = [
   {
     name: 'harness_export_snapshot',
     description:
-      'Exports a self-contained .harness/hud-snapshot.json matching HarnessKit HUD PWA Import Snapshot schema (subharnesses, CONTEXT.md sizes, memory.jsonl, failure-log.jsonl, graph.json, progress.md summary, .claude/agents/*.md). Checks .harness/operator.local.json presence/gitignore ONLY without ever reading private contents.',
+      'Exports an allowlist-only HUD snapshot (omitting raw memory.jsonl lessons and failure-log.jsonl issue prose unless includeLessons=true). In default read-only MCP mode, returns snapshot JSON in memory without writing to disk; pass --allow-writes to write .harness/hud-snapshot.json.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -260,26 +282,43 @@ export const TOOLS = [
         },
         outputPath: {
           type: 'string',
-          description: 'Optional output JSON path (defaults to .harness/hud-snapshot.json inside repoDir).',
+          description: 'Optional output JSON path (defaults to .harness/hud-snapshot.json inside repoDir when writeFile=true).',
         },
         repoName: {
           type: 'string',
           description: 'Optional display label for the repository inside HarnessKit HUD.',
         },
+        includeLessons: {
+          type: 'boolean',
+          description: 'If true, include raw memory.jsonl lesson text and failure-log.jsonl issue text (defaults to false, allowlist-only).',
+        },
         writeFile: {
           type: 'boolean',
-          description: 'Whether to write the snapshot JSON file to disk (defaults to true).',
+          description: 'Whether to write the snapshot JSON file to disk (defaults to false in read-only mode; true when --allow-writes is enabled).',
         },
       },
     },
   },
 ];
 
-export function handleToolCall(name, args = {}) {
+export function getAvailableTools({ allowWrites = false } = {}) {
+  return allowWrites ? TOOLS : TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name));
+}
+
+export function handleToolCall(name, args = {}, { allowWrites = false } = {}) {
   const cwd = process.cwd();
+
+  if (!allowWrites && !READ_ONLY_TOOL_NAMES.has(name)) {
+    throw new Error(
+      `Write tool "${name}" is disabled in read-only MCP mode (default). Start the server with \`harnesskit mcp --allow-writes\` to enable file-writing tools.`
+    );
+  }
+
   switch (name) {
     case 'harness_audit_repo': {
-      const report = auditRepo(args.repoDir || cwd);
+      const report = auditRepo(args.repoDir || cwd, {
+        strictGates: Boolean(args.strictGates),
+      });
       const text =
         args.format === 'json'
           ? JSON.stringify(report, null, 2)
@@ -310,13 +349,16 @@ export function handleToolCall(name, args = {}) {
     case 'harness_scaffold_repo': {
       const res = scaffoldRepo(args.repoDir || cwd, {
         tier: args.tier || null,
+        preset: args.preset || null,
         dryRun: Boolean(args.dryRun),
         force: Boolean(args.force),
       });
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }
     case 'harness_validate_graph': {
-      const res = validateGraphFile(args.graphPath || '.harness/graph.json');
+      const res = validateGraphFile(args.graphPath || '.harness/graph.json', {
+        strictGates: Boolean(args.strictGates),
+      });
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }
     case 'harness_check_convergence': {
@@ -324,6 +366,8 @@ export function handleToolCall(name, args = {}) {
         command: args.command || 'verify',
         exitCode: Number(args.exitCode),
         output: args.output || '',
+        taskId: args.taskId || null,
+        strict: Boolean(args.strict),
         maxIterations: args.maxIterations ? Number(args.maxIterations) : 8,
         maxSameError: args.maxSameError ? Number(args.maxSameError) : 3,
       });
@@ -366,10 +410,21 @@ export function handleToolCall(name, args = {}) {
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }
     case 'harness_export_snapshot': {
+      if (!allowWrites && args.writeFile === true) {
+        throw new Error(
+          'harness_export_snapshot with writeFile=true is disabled in read-only MCP mode. Omit writeFile (or pass writeFile=false) for in-memory export, or start with --allow-writes.'
+        );
+      }
+      const shouldWrite = allowWrites
+        ? args.writeFile !== undefined
+          ? Boolean(args.writeFile)
+          : true
+        : false;
       const res = exportHudSnapshot(args.repoDir || cwd, {
         outputPath: args.outputPath || null,
         repoName: args.repoName || null,
-        writeFile: args.writeFile !== undefined ? Boolean(args.writeFile) : true,
+        includeLessons: Boolean(args.includeLessons),
+        writeFile: shouldWrite,
       });
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }
@@ -378,9 +433,10 @@ export function handleToolCall(name, args = {}) {
   }
 }
 
-export function handleJsonRpcMessage(msg) {
+export function handleJsonRpcMessage(msg, options = {}) {
   if (!msg || typeof msg !== 'object') return null;
   const { id, method, params } = msg;
+  const allowWrites = Boolean(options?.allowWrites);
 
   if (id === undefined || id === null) {
     return null;
@@ -394,7 +450,10 @@ export function handleJsonRpcMessage(msg) {
         result: {
           protocolVersion: params?.protocolVersion || '2025-03-26',
           capabilities: { tools: {} },
-          serverInfo: SERVER_INFO,
+          serverInfo: {
+            ...SERVER_INFO,
+            mode: allowWrites ? 'read-write' : 'read-only',
+          },
         },
       };
     }
@@ -404,11 +463,11 @@ export function handleJsonRpcMessage(msg) {
     }
 
     if (method === 'tools/list') {
-      return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+      return { jsonrpc: '2.0', id, result: { tools: getAvailableTools({ allowWrites }) } };
     }
 
     if (method === 'tools/call') {
-      const result = handleToolCall(params?.name, params?.arguments || {});
+      const result = handleToolCall(params?.name, params?.arguments || {}, { allowWrites });
       return { jsonrpc: '2.0', id, result };
     }
 
@@ -429,7 +488,7 @@ export function handleJsonRpcMessage(msg) {
   }
 }
 
-export function startStdioMcpServer() {
+export function startStdioMcpServer({ allowWrites = false } = {}) {
   const rl = readline.createInterface({
     input: process.stdin,
     crlfDelay: Infinity,
@@ -451,7 +510,7 @@ export function startStdioMcpServer() {
       );
       return;
     }
-    const resp = handleJsonRpcMessage(parsed);
+    const resp = handleJsonRpcMessage(parsed, { allowWrites });
     if (resp) {
       process.stdout.write(JSON.stringify(resp) + '\n');
     }

@@ -19,6 +19,7 @@ export const CSUITE_DEPARTMENTS = ['ceo', ...DEFAULT_DEPARTMENTS];
 export const SUBHARNESS_PRESETS = {
   default: DEFAULT_DEPARTMENTS,
   'c-suite': CSUITE_DEPARTMENTS,
+  'flywheel-org': CSUITE_DEPARTMENTS,
 };
 export const HUMAN_GATE_DEFAULTS = {
   owner: 'Human Operator / Board Chair',
@@ -30,9 +31,50 @@ export const HUMAN_GATE_DEFAULTS = {
     'irreversible-public-commitments',
   ],
 };
-export const VALID_OUTCOMES = ['pass', 'fail', 'blocked'];
+export const VALID_OUTCOMES = ['pass', 'fail', 'blocked', 'warn'];
 export const ICM_MAX_CONTEXT_BYTES = 2048;
 export const COORDINATOR_MAX_BYTES = 1024;
+
+export function summarizeDepartmentMemory(records, dept = '') {
+  const summary = {
+    assigned: 0,
+    attempted: 0,
+    blocked: 0,
+    delivered: 0,
+    failed: 0,
+    warn: 0,
+    independentlyVerified: 0,
+  };
+  if (!Array.isArray(records)) return summary;
+  for (const r of records) {
+    if (!r || typeof r !== 'object') continue;
+    if (!r.task || r.task === 'subharness-init') continue;
+    const outcome = String(r.outcome || '').trim().toLowerCase();
+    if (!VALID_OUTCOMES.includes(outcome)) continue;
+    summary.assigned += 1;
+    if (outcome === 'blocked') {
+      summary.blocked += 1;
+    } else if (outcome === 'pass') {
+      summary.attempted += 1;
+      summary.delivered += 1;
+      const verifier = String(r.verifiedBy || r.reviewer || r.evaluator || '').trim();
+      if (
+        r.independentlyVerified === true ||
+        (verifier && verifier !== r.agentId && verifier !== (r.department || dept)) ||
+        Boolean(r.verificationEvidence)
+      ) {
+        summary.independentlyVerified += 1;
+      }
+    } else if (outcome === 'fail') {
+      summary.attempted += 1;
+      summary.failed += 1;
+    } else if (outcome === 'warn') {
+      summary.attempted += 1;
+      summary.warn += 1;
+    }
+  }
+  return summary;
+}
 
 const DEPARTMENT_TEMPLATES = {
   ceo: {
@@ -459,7 +501,7 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
     JSON.stringify(
       {
         schemaVersion: '1.3.0',
-        generatedBy: 'harnesskit@1.2.2',
+        generatedBy: 'harnesskit@1.3.0',
         preset: presetKey || (departments.includes('ceo') ? 'c-suite' : 'default'),
         coordinatorContractPath: '.harness/coordinator-contract.md',
         humanGate,
@@ -512,17 +554,23 @@ export function recordDepartmentOutcome(repoDir, entry) {
 
   const agentId = String(entry?.agentId || '').trim();
   const delegatedBy = String(entry?.delegatedBy || '').trim();
+  const verifiedBy = String(entry?.verifiedBy || entry?.reviewer || '').trim();
+  const verificationEvidence = String(entry?.verificationEvidence || '').trim();
   if (agentId) record.agentId = agentId;
   if (delegatedBy) record.delegatedBy = delegatedBy;
+  if (verifiedBy) record.verifiedBy = verifiedBy;
+  if (verificationEvidence) record.verificationEvidence = verificationEvidence;
+  if (entry?.independentlyVerified === true) record.independentlyVerified = true;
 
   fs.appendFileSync(memPath, JSON.stringify(record) + '\n', 'utf8');
 
   const lines = fs
     .readFileSync(memPath, 'utf8')
-    .split('\n')
+    .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
   const records = lines.map((l) => JSON.parse(l));
+  const summary = summarizeDepartmentMemory(records, dept);
   const passCount = records.filter((r) => r.outcome === 'pass').length;
   const passRate = records.length > 0 ? Math.round((passCount / records.length) * 100) : 0;
 
@@ -531,7 +579,9 @@ export function recordDepartmentOutcome(repoDir, entry) {
     memoryPath: `.harness/subharnesses/${dept}/memory.jsonl`,
     department: dept,
     totalOutcomes: records.length,
-    executedTasks: records.filter((r) => r.task !== 'subharness-init').length,
+    executedTasks: summary.delivered,
+    ...summary,
+    executionSummary: summary,
     passRatePct: passRate,
     recentLessons: records
       .slice(-5)
@@ -546,6 +596,15 @@ export function validateSubharnesses(repoDir) {
   const errors = [];
   const warnings = [];
   const departments = [];
+  const emptyTotals = {
+    assigned: 0,
+    attempted: 0,
+    blocked: 0,
+    delivered: 0,
+    failed: 0,
+    warn: 0,
+    independentlyVerified: 0,
+  };
 
   if (!fs.existsSync(baseDir)) {
     return {
@@ -556,7 +615,12 @@ export function validateSubharnesses(repoDir) {
       departments: [],
       checks: {
         L7_NATIVE_AGENTS_PRESENT: { passed: false, missingAgents: [] },
-        L7_RUNTIME_DELEGATION_EVIDENCE: { passed: false, paperOnlyDepartments: [], totalExecutedTasks: 0 },
+        L7_RUNTIME_DELEGATION_EVIDENCE: {
+          passed: false,
+          paperOnlyDepartments: [],
+          totalExecutedTasks: 0,
+          totals: emptyTotals,
+        },
         L7_HUMAN_GATE_DEFINED: { passed: false, owner: null, nonDelegableCount: 0 },
         L7_READONLY_HANDOFF_SAFE: { passed: true, checkedDepartments: [], deadlockedDepartments: [] },
         L7_IDLE_DEPARTMENT_WARNING: { passed: true, idleDepartments: [], maxSiblingExecutedTasks: 0 },
@@ -593,7 +657,7 @@ export function validateSubharnesses(repoDir) {
   const paperOnlyDepartments = [];
   const checkedReadOnlyDepts = [];
   const deadlockedDepartments = [];
-  let totalExecutedTasks = 0;
+  const totals = { ...emptyTotals };
 
   for (const dept of dirs) {
     const deptPath = path.join(baseDir, dept);
@@ -608,6 +672,14 @@ export function validateSubharnesses(repoDir) {
       contextBytes: 0,
       memoryEntries: 0,
       executedTasks: 0,
+      assigned: 0,
+      attempted: 0,
+      blocked: 0,
+      delivered: 0,
+      failed: 0,
+      warn: 0,
+      independentlyVerified: 0,
+      executionSummary: { ...emptyTotals },
       hasNativeAgent: fs.existsSync(agentPath),
       hasRuntimeDelegationEvidence: false,
       readOnlyOnCode: null,
@@ -694,18 +766,18 @@ export function validateSubharnesses(repoDir) {
     } else {
       const lines = fs
         .readFileSync(memPath, 'utf8')
-        .split('\n')
+        .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean);
       deptReport.memoryEntries = lines.length;
-      let realTasks = 0;
+      const parsedRecords = [];
       for (let i = 0; i < lines.length; i++) {
         try {
           const parsed = JSON.parse(lines[i]);
-          if (!parsed.task || !VALID_OUTCOMES.includes(parsed.outcome)) {
+          if (!parsed.task || !VALID_OUTCOMES.includes(String(parsed.outcome || '').trim().toLowerCase())) {
             warnings.push(`${dept}: memory.jsonl line ${i + 1} missing required task/outcome fields`);
-          } else if (parsed.task !== 'subharness-init') {
-            realTasks++;
+          } else {
+            parsedRecords.push(parsed);
           }
         } catch {
           deptReport.valid = false;
@@ -713,12 +785,30 @@ export function validateSubharnesses(repoDir) {
           errors.push(`${dept}: malformed JSONL at memory.jsonl line ${i + 1}`);
         }
       }
-      deptReport.executedTasks = realTasks;
-      deptReport.hasRuntimeDelegationEvidence = realTasks > 0;
-      totalExecutedTasks += realTasks;
-      if (realTasks === 0) {
+      const summary = summarizeDepartmentMemory(parsedRecords, dept);
+      deptReport.assigned = summary.assigned;
+      deptReport.attempted = summary.attempted;
+      deptReport.blocked = summary.blocked;
+      deptReport.delivered = summary.delivered;
+      deptReport.failed = summary.failed;
+      deptReport.warn = summary.warn;
+      deptReport.independentlyVerified = summary.independentlyVerified;
+      deptReport.executionSummary = summary;
+      // Honest accounting: executedTasks & delegation evidence ONLY count delivered (outcome === "pass") tasks
+      deptReport.executedTasks = summary.delivered;
+      deptReport.hasRuntimeDelegationEvidence = summary.delivered > 0;
+
+      for (const k of Object.keys(totals)) {
+        totals[k] += summary[k];
+      }
+
+      if (summary.delivered === 0) {
         paperOnlyDepartments.push(dept);
-        warnings.push(`${dept}: Paper-only sub-harness (0 executed tasks since init)`);
+        const msg =
+          summary.assigned === 0
+            ? `${dept}: Paper-only sub-harness (0 delivered tasks since init)`
+            : `${dept}: Paper-only / undelivered sub-harness (0 delivered tasks; ${summary.blocked} blocked, ${summary.failed} failed, ${summary.warn} warn)`;
+        warnings.push(msg);
       }
     }
 
@@ -730,14 +820,14 @@ export function validateSubharnesses(repoDir) {
     warnings.push('L7_HUMAN_GATE_DEFINED: No explicit humanGate.nonDelegable boundary declared in .harness/subharnesses/index.json or config.json.');
   }
 
-  const maxSiblingExecutedTasks = departments.reduce((max, d) => Math.max(max, d.executedTasks), 0);
+  const maxSiblingExecutedTasks = departments.reduce((max, d) => Math.max(max, d.delivered), 0);
   const idleDepartments =
     maxSiblingExecutedTasks >= 3
-      ? departments.filter((d) => d.executedTasks <= 1).map((d) => d.department)
+      ? departments.filter((d) => d.delivered <= 1).map((d) => d.department)
       : [];
   if (idleDepartments.length > 0) {
     warnings.push(
-      `L7_IDLE_DEPARTMENT_WARNING: Idle department(s) [${idleDepartments.join(', ')}] have <= 1 executed task while sibling departments have ${maxSiblingExecutedTasks} executed tasks.`
+      `L7_IDLE_DEPARTMENT_WARNING: Idle department(s) [${idleDepartments.join(', ')}] have <= 1 delivered task while sibling departments have ${maxSiblingExecutedTasks} delivered tasks.`
     );
   }
 
@@ -760,7 +850,8 @@ export function validateSubharnesses(repoDir) {
       L7_RUNTIME_DELEGATION_EVIDENCE: {
         passed: paperOnlyDepartments.length === 0 && dirs.length > 0,
         paperOnlyDepartments,
-        totalExecutedTasks,
+        totalExecutedTasks: totals.delivered,
+        totals,
       },
       L7_HUMAN_GATE_DEFINED: {
         passed: humanGateDefined,

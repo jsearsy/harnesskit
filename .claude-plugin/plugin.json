@@ -1,7 +1,7 @@
 {
   "name": "harnesskit",
   "displayName": "HarnessKit — Repo Agent Harnesses, Loops & Task Graphs",
-  "version": "1.2.3",
+  "version": "1.3.0",
   "description": "Audit any repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Moves hard rules out of CLAUDE.md into deterministic deny walls, scaffolds exit-code-2 Stop-hook verification loops with oscillation circuit-breakers, and validates multi-agent DAG execution graphs.",
   "author": {
     "name": "Hypnotic Assembly LLC",

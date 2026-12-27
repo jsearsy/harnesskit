@@ -1,132 +1,110 @@
-# HarnessKit — Repo Agent Harnesses, Verification Loops & DAG Task Graphs
+# HarnessKit Core v1.3.0 — Deterministic Repo Harnesses, Strict Loops & DAG Graphs
 
-**Audit, quickstart, and enforce Anthropic-style Harness Engineering, Exit-Code-2 Verification Loops, DAG Graphs, and Isolated Multi-Department Sub-Harnesses — in 60 seconds.**
+**Thin, zero-theater MIT OSS kernel (`$0` forever) for deterministic agent guardrails, strict CI verification loops, acyclic & gate-enforced DAG graphs, and honest Configured-vs-Verified auditing.**
 
-- **Zero runtime dependencies** (pure Node.js 22 ESM, 100% local, zero data egress)
-- **Works 3 ways:** Standalone CLI (`harnesskit`), Local Stdio **MCP Server** (`harnesskit mcp` — 11 tools + `.mcpb` release bundle), and Official **Claude Code Plugin** (`plugin/`)
-- Published by **Hypnotic Assembly LLC**
-
----
-
-## Why HarnessKit Exists
-Anthropic's 2025–2026 engineering research (*Effective Harnesses for Long-Running Agents*, *Harness Design for Long-Running Application Development*, and *Claude Code Best Practices*) makes three rules crystal clear:
-1. **`CLAUDE.md` is a guideline, not a wall.** Non-negotiable rules (*"Never read `.env`"*, *"Don't force-push"*, *"Always pass tests before stopping"*) must live in deterministic harness hooks and `permissions.deny`.
-2. **A loop without a circuit-breaker burns your Claude bill.** Exit-code-2 `Stop` hooks enforce real verification — but need oscillation detection and iteration/cost caps so runaway retries halt cleanly.
-3. **Adopt progressively (`L4 → L6 → L7`).** Start with a 60-second safety net on Day 1, promote to Builder/Reviewer DAGs when your team grows, and enable isolated department sub-agents with real runtime delegation evidence at org scale.
+- **Zero runtime dependencies** (pure Node.js 22 ESM, 100% local, zero data egress, Windows CRLF-portable)
+- **2-Layer Architecture:**
+  - **Layer 1 — `HarnessKit Core v1.3.0` (`$0` Forever, MIT OSS):** Lean, generic engineering primitives for any repository (`--minimal`, strict CI verifier + thin `--claude-stop-adapter`, `graph --strict-gates`, honest `audit`, allowlist-only `snapshot`, read-only-default `mcp`, opt-in `--preset flywheel-org`).
+  - **Layer 2 — Regulated Compliance Verticals (Hypnotic Assembly LLC):** Commercial zero-egress compliance packs built atop `HA-EVIDENCE-v1` + `HA-POLICY-SIG-v1` (`Ed25519` air-gapped verification) for regulated B2B engineering & governance teams.
+- **Works 3 ways:** Standalone CLI (`harnesskit`), Read-Only-Default Local Stdio **MCP Server** (`harnesskit mcp`, opt-in `--allow-writes`), and Official **Claude Code Plugin** (`plugin/`)
 
 ---
 
-## Progressive Cold-Start (`L4 → L6 → L7`)
+## What Changed in `v1.3.0` (Honesty Overhaul)
+Hardened directly against real-world systems/game/quant engineering audits (**MELT** + **Traderbot**):
+1. **No Graph-Cycle Blindness:** `harnesskit audit` now runs full `validateGraph()` acyclicity & schema validation directly (zero points for broken/cyclic DAGs) and reports **Configured vs. Verified** capabilities separately while scanning nested `**/CONTEXT.md` and `.agents/rules/*.md` files.
+2. **Strict CI Verifier vs. Thin Claude Stop-Hook Adapter:** Generated `.harness/verify-loop.mjs` defaults to **`--strict`** mode — ALWAYS exiting non-zero (`1` or `2`) on failure, timeout, missing tests, or tripped circuit-breaker so CI runners are never tricked with `exit 0`. Explicit `--claude-stop-adapter` writes per-task/worktree state (`.harness/loop-state.<taskId>.json` via `--task-id` or `HARNESS_TASK_ID`) with `{ status: "FAILED_BREAKER_TRIPPED", exitReason, fingerprint, treeHash }` and emits Claude's single bounded `exit 0` release signal only in adapter mode. Override verification commands cleanly via `.harness/verify.cmd` or `HARNESS_VERIFY_CMD` (no blind `cargo clippy -- -D warnings` prepending).
+3. **Honest Execution Accounting:** `harnesskit subharness validate` separates `assigned`, `attempted`, `blocked`, `delivered` (`outcome === "pass"`), `failed`, `warn`, and `independentlyVerified`. Only **delivered** tasks satisfy `L7_RUNTIME_DELEGATION_EVIDENCE` — blocked entries never inflate execution counts.
+4. **Topological Evaluator & Gate Reachability:** `harnesskit graph <file> --strict-gates` verifies every terminal/delivery node is topologically downstream of an independent `evaluator` and approval `gate`/`human_gate`, rejecting disconnected side-branch gates (`exit 1`).
+5. **Safe-by-Default Snapshots, MCP & Windows Portability:** `harnesskit snapshot` is **allowlist-only by default** (omitting raw `memory.jsonl` lesson text and `failure-log.jsonl` issue text unless `--include-lessons` is explicitly passed); `harnesskit mcp` defaults to **read-only mode** (requiring explicit `--allow-writes` to expose file-writing tools); `.gitattributes` + LF normalization guarantee 100% Windows/macOS/Linux parity.
 
-### Day 1 — 60-Second Starter Pack (Level 4)
+---
+
+## Quick Start (Lean & Zero-Theater)
+
+### Option A — Minimal Guardrails Only (2 Files, Zero Ceremony)
+```bash
+node harnesskit/bin/harnesskit.mjs init /path/to/your-repo --minimal
+```
+Installs ONLY `.claude/settings.json` (JSONC-safe merge preserving existing rules/hooks + `.env*` / destructive deny walls + `--claude-stop-adapter` Stop hook) and `.harness/verify-loop.mjs`.
+
+### Option B — Day-1 Starter Safety Net (Level 4)
 ```bash
 node harnesskit/bin/harnesskit.mjs quickstart /path/to/your-repo
 # Equivalent: node harnesskit/bin/harnesskit.mjs init /path/to/your-repo --tier starter
 ```
-Scaffolds **ONLY** the clean Day-1 safety net:
-- `.claude/settings.json` — deterministic `permissions.deny` (`.env*`, `*.pem`, `*.key`, `rm -rf`, `git push --force`) + exit-code-2 `Stop` hook
-- `.harness/verify-loop.mjs` — auto-wired to your detected test/lint/typecheck commands with `MAX_ITERATIONS=8` and `MAX_SAME_ERROR=3` oscillation circuit-breaker
-- `.harness/progress.md` — concise session handoff ledger
-- `.harness/operator.local.json.example` + `.gitignore` entries for `.harness/operator.local.json`, `.harness/.loop-state.json`, and `.harness/hud-snapshot.json` (strict Tier-1 separation: zero personal preferences or private snapshots committed to git)
+Scaffolds `.claude/settings.json`, `.harness/verify-loop.mjs`, `.harness/progress.md`, `.harness/operator.local.json.example`, and `.gitignore` entries for `.harness/operator.local.json`, `.harness/.loop-state.json`, `.harness/loop-state.*.json`, and `.harness/hud-snapshot.json`.
 
-### Day 7 — Team Graph & Independent Reviewer (Level 6)
+### Option C — Team DAG Graph & Strict Gate Verification (Level 6)
 ```bash
 node harnesskit/bin/harnesskit.mjs upgrade /path/to/your-repo --tier team
+node harnesskit/bin/harnesskit.mjs graph /path/to/your-repo/.harness/graph.json --strict-gates
 ```
-Promotes without clobbering existing customized files, adding `.harness/features.json`, `.harness/init.sh`, `.harness/graph.json`, `.claude/agents/builder.md`, and read-only `.claude/agents/reviewer.md`.
+Adds `.harness/features.json`, `.harness/init.sh`, `.harness/graph.json`, `.claude/agents/builder.md`, and read-only `.claude/agents/reviewer.md` without clobbering customized files.
 
-### Day 30 — Org Sub-Harnesses & Enforced Runtime Delegation (Level 7)
+### Option D — Opt-In Multi-Department Org Scaffold (`--preset flywheel-org`)
 ```bash
-node harnesskit/bin/harnesskit.mjs upgrade /path/to/your-repo --tier org
+node harnesskit/bin/harnesskit.mjs init /path/to/your-repo --preset flywheel-org
 ```
-Adds `.harness/failure-log.jsonl`, isolated 5-department sub-harnesses (`engineering`, `product`, `marketing`, `finance`, `compliance`), native `.claude/agents/<dept>.md` sub-agent definitions, and `< 1 KB` `.harness/coordinator-contract.md`.
+Explicitly opts into the full multi-department sub-harness layout (`ceo`, `engineering`, `product`, `marketing`, `finance`, `compliance`), native `.claude/agents/<dept>.md` definitions, `< 1 KB` `.harness/coordinator-contract.md`, and `docs/executive/PROPOSAL_TEMPLATE.md`.
+
+### Custom Verification Override (CI vs. Claude Stop Hook)
+```bash
+# Strict CI / pre-push (default — ALWAYS exits non-zero on failure, timeout, or tripped breaker)
+node .harness/verify-loop.mjs --strict
+
+# Override auto-detected commands via env var or .harness/verify.cmd
+HARNESS_VERIFY_CMD="cargo test --workspace" node .harness/verify-loop.mjs --strict
+
+# Claude Stop-hook adapter with isolated per-task state (.harness/loop-state.task-42.json)
+node .harness/verify-loop.mjs --claude-stop-adapter --task-id task-42
+```
 
 ### Claude Code Plugin Install
 ```bash
 /plugin marketplace add jsearsy/harnesskit
 /plugin install harnesskit@harnesskit
 ```
-Run `/quickstart` for a zero-jargon Day-1 Level 4 assessment directly inside Claude Code.
 
 ---
 
-## Visual HUD — Pin to Taskbar & View Your Private Repo (3 Dead-Simple Ways)
+## Visual HUD & Allowlist-Only Snapshots
 
-Inspect your real repository's sub-harnesses, isolation walls, 3-tier memory status, and failure-to-gate loop inside the **Zero-Egress HarnessKit HUD PWA** ([Launch HarnessKit HUD](https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/)):
-
-1. **Option 1 (Easiest — Local Laptop):** Open HarnessKit HUD in Chrome or Edge → click **Install App** (pins to your Windows Taskbar or macOS Dock) → click **Pick Local Folder** (zero cloud, live 3-second refresh directly from `.harness/`).
-2. **Option 2 (Remote VM / Zero Tokens):** Run `harnesskit snapshot` in your repo to generate a self-contained, gitignored `.harness/hud-snapshot.json`, then drag that file onto the HUD's **Import Snapshot (.json)** button:
+Inspect your repository inside the **Zero-Egress HarnessKit HUD PWA** ([Launch HarnessKit HUD](https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/)):
+1. **Local Laptop:** Open HarnessKit HUD in Chrome/Edge → **Install App** → **Pick Local Folder** (zero cloud, live local read from `.harness/`).
+2. **Remote VM / Allowlist-Only Snapshot:**
    ```bash
+   # Default: allowlist-only (exports totals, task/CDR IDs, maturity/verified counts; omits raw lesson/issue prose)
    node harnesskit/bin/harnesskit.mjs snapshot /path/to/your-repo
-   # Writes gitignored .harness/hud-snapshot.json (NEVER reads .harness/operator.local.json contents)
+
+   # Opt-in: include raw memory.jsonl lessons and failure-log.jsonl issue prose
+   node harnesskit/bin/harnesskit.mjs snapshot /path/to/your-repo --include-lessons
    ```
-3. **Option 3 (GitHub Live Sync):** Enter `owner/repo` inside the HUD (public repos need no token; private repos use a browser-local read-only GitHub PAT stored strictly in `localStorage` that never leaves your browser).
+3. **GitHub Live Sync:** Enter `owner/repo` inside the HUD (public repos need no token; private repos use a browser-local read-only PAT in `localStorage`).
 
 ---
 
-## What HarnessKit Audits & Scaffolds (Levels 0 → 7)
+## Read-Only-Default Local MCP Server (`harnesskit mcp`)
 
-| Level | Layer | What HarnessKit Checks & Generates |
-| :---: | :--- | :--- |
-| **L1** | **Harness — Hands** | Detects TypeScript/Node, Python, Go, Rust, and polyglot `verify_all.sh` / `Makefile` test, typecheck, and lint commands. |
-| **L2** | **Harness — Memory, Walls & Hygiene** | Flags hard rules trapped in `CLAUDE.md` / `AGENTS.md`; generates `.claude/settings.json` `permissions.deny`, `.harness/progress.md`, and checks `L2_NO_PERSONAL_LEAK` (flags un-gitignored `.harness/operator.local.json`). |
-| **L3** | **Loop — Verifiable Check** | Wires an **exit-code-2 `Stop` hook** (`.harness/verify-loop.mjs`) that feeds failing test/typecheck/lint errors back into the agent loop. |
-| **L4** | **Loop — Convergence & Budget Cap** | Tracks normalized error signatures across iterations, tripping the circuit-breaker on repeated identical errors (`MAX_SAME_ERROR=3`), `A→B→A→B` oscillations, or `MAX_ITERATIONS=8`. |
-| **L5** | **Graph — Explicit DAG** | Scaffolds `.harness/graph.json` and validates acyclicity + parallel execution waves via Kahn's topological sort + renders a live Mermaid flowchart. |
-| **L6** | **Graph — Evaluator & Gates** | Enforces Generator–Evaluator fresh-context separation (`.claude/agents/builder.md` + read-only `.claude/agents/reviewer.md`), bounded `onFail` return edges, and explicit release approval gates. |
-| **L7** | **Learning System & Enforced Delegation** | Maintains `.harness/failure-log.jsonl` plus isolated department sub-harnesses verified by `L7_NATIVE_AGENTS_PRESENT` and `L7_RUNTIME_DELEGATION_EVIDENCE`. |
+By default, `harnesskit mcp` runs in **read-only mode**, exposing ONLY non-mutating inspection tools:
+1. `harness_audit_repo` — Audits repo maturity, Configured vs. Verified capabilities, DAG acyclicity/gate reachability, nested ICM traps, and delivered-only delegation evidence.
+2. `harness_validate_graph` — Validates `.harness/graph.json` acyclicity, parallel waves, Mermaid output, and optional `strictGates` reachability.
+3. `harness_validate_subharnesses` — Verifies cross-department isolation, native `.claude/agents/<dept>.md`, `< 2 KB` ICM ceilings, and delivered-only delegation accounting.
+4. `harness_export_snapshot` — Returns allowlist-only HUD snapshot JSON in memory (`writeFile` defaults to `false` and `writeFile=true` is blocked in read-only mode).
 
----
-
-## Multi-Department Sub-Harnesses & Runtime Delegation (v1.2.0)
-Run an entire company OS inside one monorepo without leaking permissions or settling for paper-only configs:
+To explicitly enable file-writing MCP tools (`harness_quickstart_repo`, `harness_upgrade_tier`, `harness_scaffold_repo`, `harness_check_convergence`, `harness_log_failure`, `harness_scaffold_subharnesses`, `harness_log_outcome`, and disk-writing snapshots):
 ```bash
-# Scaffold engineering, product, marketing, finance & compliance sub-harnesses + native .claude/agents/<dept>.md
-node harnesskit/bin/harnesskit.mjs subharness init /path/to/your-repo
-
-# Audit permission isolation, native .claude/agents/<dept>.md, runtime delegation evidence & <2 KB ICM ceilings
-node harnesskit/bin/harnesskit.mjs subharness validate /path/to/your-repo
-
-# Write verified task outcomes back to department memory for compounding learning
-node harnesskit/bin/harnesskit.mjs subharness log /path/to/your-repo \
-  --department product --task "PRD v1.2" --outcome pass --agent-id product --delegated-by coordinator \
-  --metric "5/5 cold-start readiness" --lesson "Progressive L4->L6->L7 onboarding cuts Day-1 friction"
+node harnesskit/bin/harnesskit.mjs mcp --allow-writes
 ```
 
 ---
 
-## Included Local MCP Tools (`harnesskit mcp` — 11 Tools)
-1. `harness_audit_repo` — Scores any repo (0–100, Level 0–7), detects rule traps, `L2_NO_PERSONAL_LEAK`, `L7_NATIVE_AGENTS_PRESENT`, and `L7_RUNTIME_DELEGATION_EVIDENCE`.
-2. `harness_quickstart_repo` — Scaffolds the clean Day-1 L4 Starter Pack with a plain-English 60-second before/after summary and 3-way Visual HUD guide.
-3. `harness_upgrade_tier` — Promotes a repo progressively (`starter` → `team` → `org`) without clobbering existing customized files.
-4. `harness_scaffold_repo` — Dry-run or scaffold HarnessKit files (supports optional `tier` or full Level 7 core).
-5. `harness_validate_graph` — Validates `.harness/graph.json`, detects cycles, computes parallel waves, and returns a Mermaid diagram.
-6. `harness_check_convergence` — Evaluates loop convergence vs. stalled/oscillating error signatures.
-7. `harness_log_failure` — Logs Level 7 failure-layer attribution and reports recurring bottlenecks.
-8. `harness_scaffold_subharnesses` — Scaffolds isolated department sub-harnesses (`engineering`, `product`, `marketing`, `finance`, `compliance`, plus `ceo` via `--preset c-suite`), native `.claude/agents/<dept>.md`, and `.harness/coordinator-contract.md`.
-9. `harness_validate_subharnesses` — Verifies cross-department isolation, native `.claude/agents/<dept>.md` presence, runtime delegation evidence in `memory.jsonl`, and `< 2 KB` ICM ceilings.
-10. `harness_log_outcome` — Appends structured task outcomes (with optional `agentId` & `delegatedBy`) to department memory and returns rolling pass rates + recent lessons.
-11. `harness_export_snapshot` — Exports a self-contained, gitignored `.harness/hud-snapshot.json` matching HarnessKit HUD PWA's `Import Snapshot (.json)` loader without ever reading private `.harness/operator.local.json` contents.
+## Layer-2 Compliance & Governance Verticals (Hypnotic Assembly LLC)
 
----
-
-## HarnessKit Enterprise Pack ($49 One-Time — Commercial Org License)
-Ready to enforce Level 5–7 Harness Engineering & Multi-Department Sub-Harnesses automatically across every pull request?
-- **Drop-In GitHub Actions PR Drift Gate** (`harness-drift-gate.yml` + zero-dependency `ci-check.mjs`) — fails PRs that drop `.claude/settings.json` deny walls/Stop hooks, introduce unbacked `CLAUDE.md` rule traps, or break `.harness/graph.json` Evaluator separation.
-- **3 Validated Production DAG Execution Graphs:** `soc2-change-gate.graph.json`, `security-review-gan.graph.json`, and `monorepo-overnight-migration.graph.json`.
-- **Company-OS Sub-Harness Pack:** Production-hardened `.harness/subharnesses/` contracts with pre-wired approval gates, `< 2 KB` ICM routers, and memory feedback schemas.
-
-👉 **[Get HarnessKit Enterprise Pack — $49 One-Time (Stripe Checkout)](https://buy.stripe.com/eVq6oJ9lQ7rhdKB4NVdfG02)**
-
----
-
-## Cap Overnight Loop Spend & Redact Secrets (Companion Tool)
-HarnessKit caps **iterations and oscillations** inside your repo. When running long-running agent loops overnight across Claude, OpenAI, Gemini, or OpenRouter, pair HarnessKit with **TokenGuard IDE** for **hard dollar-budget caps, local prompt-secret redaction, instruction-bloat audits, and SOC 2 evidence logs**:
-
-- **Free Individual Extension:** [Install TokenGuard IDE on VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide)
-- **Team Plan (10 Devs — $49/mo):** [Activate TokenGuard Team](https://buy.stripe.com/28E7sN0Pk5j99uldkrdfG00)
-- **Org Plan (40 Devs — $149/mo):** [Activate TokenGuard Org](https://buy.stripe.com/3cIaEZ2XsaDt0XPgwDdfG01)
-- **OSS License Protection:** [LicenseDrift CI (GitHub Marketplace)](https://github.com/marketplace/actions/licensedrift-ci-anti-ai-mitnc-1-0-guard) · [Live Web Scanner](https://licensedrift-ci.cloud.run)
+`HarnessKit Core` is **free MIT open source forever (`$0`)** — we do not charge for generic scaffolding. Organizations running regulated AI engineering workflows can pair `HarnessKit Core` with our Layer-2 zero-egress compliance products built on **`HA-EVIDENCE-v1`** and **`HA-POLICY-SIG-v1`** (`Ed25519` air-gapped verification):
+- **TokenGuard IDE** — Hard dollar-spend caps, `PreToolUse` secret & `mcp-lock.json` guards, and SOC 2 evidence bundles ([VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide))
+- **ForgeProof Sovereign Suite** (`AuditProof` · `MergeProof` · `ChangeProof`) — Runs-on-Atlassian zero-egress compliance evidence for Jira & JSM
+- **LicenseDrift CI** — Automated OSS license-drift guard ([GitHub Marketplace](https://github.com/marketplace/actions/licensedrift-ci-anti-ai-mitnc-1-0-guard))
 
 ## License
 MIT © 2026–2027 Hypnotic Assembly LLC.

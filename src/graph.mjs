@@ -11,17 +11,76 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const VALID_NODE_TYPES = new Set(['task', 'loop', 'evaluator', 'gate']);
+const VALID_NODE_TYPES = new Set(['task', 'loop', 'evaluator', 'gate', 'human_gate']);
 
-export function validateGraph(graph) {
+function isEvaluatorNode(node) {
+  return Boolean(node && (node.type === 'evaluator' || node.role === 'evaluator' || node.freshContext === true));
+}
+
+function isGateNode(node) {
+  return Boolean(
+    node &&
+      (node.type === 'gate' ||
+        node.type === 'human_gate' ||
+        node.role === 'human_gate' ||
+        node.role === 'gate' ||
+        node.humanGate === true)
+  );
+}
+
+function computeAncestorsInclusive(nodeId, byId) {
+  const visited = new Set();
+  const stack = [nodeId];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || visited.has(cur) || !byId.has(cur)) continue;
+    visited.add(cur);
+    const deps = Array.isArray(byId.get(cur).dependsOn) ? byId.get(cur).dependsOn : [];
+    for (const dep of deps) {
+      if (byId.has(dep) && !visited.has(dep)) {
+        stack.push(dep);
+      }
+    }
+  }
+  return visited;
+}
+
+export function validateGraph(graph, { strictGates = false } = {}) {
   const errors = [];
   const warnings = [];
+  const emptyReachability = {
+    terminalNodes: [],
+    terminalsBypassingEvaluator: [],
+    terminalsBypassingGate: [],
+    disconnectedGates: [],
+    allTerminalsEvaluated: false,
+    allTerminalsGated: false,
+    passed: false,
+  };
 
   if (!graph || typeof graph !== 'object') {
-    return { valid: false, errors: ['Graph must be a JSON object'], warnings, waves: [], mermaid: '' };
+    return {
+      valid: false,
+      nodeCount: 0,
+      waveCount: 0,
+      errors: ['Graph must be a JSON object'],
+      warnings,
+      waves: [],
+      gateReachability: emptyReachability,
+      mermaid: '',
+    };
   }
   if (!Array.isArray(graph.nodes) || graph.nodes.length === 0) {
-    return { valid: false, errors: ['Graph must define a non-empty "nodes" array'], warnings, waves: [], mermaid: '' };
+    return {
+      valid: false,
+      nodeCount: 0,
+      waveCount: 0,
+      errors: ['Graph must define a non-empty "nodes" array'],
+      warnings,
+      waves: [],
+      gateReachability: emptyReachability,
+      mermaid: '',
+    };
   }
 
   const byId = new Map();
@@ -35,7 +94,7 @@ export function validateGraph(graph) {
       continue;
     }
     if (!VALID_NODE_TYPES.has(node.type)) {
-      errors.push(`Node "${node.id}" has invalid type "${node.type}" (expected task|loop|evaluator|gate)`);
+      errors.push(`Node "${node.id}" has invalid type "${node.type}" (expected task|loop|evaluator|gate|human_gate)`);
     }
     byId.set(node.id, node);
   }
@@ -90,33 +149,110 @@ export function validateGraph(graph) {
     frontier = next.sort();
   }
 
-  if (visited !== byId.size && errors.length === 0) {
+  const hasCycle = visited !== byId.size;
+  if (hasCycle) {
     const stuck = [...inDegree.entries()].filter(([, d]) => d > 0).map(([id]) => id);
     errors.push(`Dependency cycle detected involving nodes: ${stuck.join(', ')}`);
   }
 
-  // Best-practice warnings (Anthropic Level 5-6)
-  const hasFreshEvaluator = [...byId.values()].some(
-    (n) => n.type === 'evaluator' || n.role === 'evaluator' || n.freshContext === true
-  );
+  // Best-practice checks & topological evaluator/gate reachability (Anthropic Level 5-6)
+  const allNodes = [...byId.values()];
+  const hasFreshEvaluator = allNodes.some(isEvaluatorNode);
   if (!hasFreshEvaluator) {
     warnings.push(
       'No independent fresh-context evaluator node detected (Anthropic recommends separating Generator and Evaluator contexts).'
     );
   }
 
-  const hasGate = [...byId.values()].some((n) => n.type === 'gate');
+  const hasGate = allNodes.some(isGateNode);
   if (!hasGate) {
     warnings.push('No explicit approval/release gate node declared.');
+  }
+
+  const terminalNodes = [...byId.keys()]
+    .filter((id) => (dependents.get(id) || []).length === 0)
+    .sort();
+  const terminalsBypassingEvaluator = [];
+  const terminalsBypassingGate = [];
+  const disconnectedGates = [];
+
+  if (!hasCycle && byId.size > 0) {
+    // Detect floating gates completely disconnected from upstream work and downstream delivery
+    for (const node of allNodes) {
+      if (isGateNode(node)) {
+        const deps = Array.isArray(node.dependsOn) ? node.dependsOn.filter((d) => byId.has(d)) : [];
+        const outs = dependents.get(node.id) || [];
+        if (deps.length === 0 && outs.length === 0 && byId.size > 1) {
+          disconnectedGates.push(node.id);
+        }
+      }
+    }
+
+    for (const tid of terminalNodes) {
+      const ancestors = computeAncestorsInclusive(tid, byId);
+      const reachedEval = [...ancestors].some((aid) => isEvaluatorNode(byId.get(aid)));
+      const reachedGate = [...ancestors].some((aid) => isGateNode(byId.get(aid)));
+      if (!reachedEval) {
+        terminalsBypassingEvaluator.push(tid);
+      }
+      if (!reachedGate) {
+        terminalsBypassingGate.push(tid);
+      }
+    }
+  }
+
+  const allTerminalsEvaluated =
+    !hasCycle && byId.size > 0 && terminalNodes.length > 0 && terminalsBypassingEvaluator.length === 0;
+  const allTerminalsGated =
+    !hasCycle &&
+    byId.size > 0 &&
+    terminalNodes.length > 0 &&
+    terminalsBypassingGate.length === 0 &&
+    disconnectedGates.length === 0;
+  const gateReachability = {
+    terminalNodes,
+    terminalsBypassingEvaluator,
+    terminalsBypassingGate,
+    disconnectedGates,
+    allTerminalsEvaluated,
+    allTerminalsGated,
+    passed: allTerminalsEvaluated && allTerminalsGated,
+  };
+
+  const gateMessages = [];
+  for (const gid of disconnectedGates) {
+    gateMessages.push(
+      `Gate node "${gid}" is disconnected from the delivery graph (no upstream dependencies or downstream consumers).`
+    );
+  }
+  for (const tid of terminalsBypassingEvaluator) {
+    gateMessages.push(
+      `Terminal node "${tid}" bypasses an independent evaluator node (not topologically downstream of any evaluator).`
+    );
+  }
+  for (const tid of terminalsBypassingGate) {
+    gateMessages.push(
+      `Terminal node "${tid}" bypasses an approval/release gate node (not topologically downstream of or terminating in a gate/human_gate).`
+    );
+  }
+
+  if (strictGates) {
+    errors.push(...gateMessages);
+  } else if (gateMessages.length > 0 && (hasFreshEvaluator || hasGate)) {
+    // Only emit reachability warnings when a gate/evaluator exists yet a critical path bypasses it
+    // (graphs with neither already emitted the missing-evaluator/missing-gate warnings above)
+    warnings.push(...gateMessages);
   }
 
   const mermaid = renderGraphMermaid(graph, byId);
 
   return {
     valid: errors.length === 0,
+    strictGates: Boolean(strictGates),
     nodeCount: byId.size,
     waveCount: waves.length,
     waves,
+    gateReachability,
     errors,
     warnings,
     mermaid,
@@ -130,9 +266,9 @@ export function renderGraphMermaid(graph, byId = null) {
 
   for (const n of nodes) {
     const label = `${n.id}: ${n.title || n.type}`.replace(/"/g, "'");
-    if (n.type === 'gate') {
+    if (isGateNode(n)) {
       lines.push(`  ${n.id}{{"${label}"}}`);
-    } else if (n.type === 'evaluator') {
+    } else if (isEvaluatorNode(n)) {
       lines.push(`  ${n.id}(["${label}"])`);
     } else {
       lines.push(`  ${n.id}["${label}"]`);
@@ -154,11 +290,11 @@ export function renderGraphMermaid(graph, byId = null) {
   return lines.join('\n');
 }
 
-export function validateGraphFile(graphPath) {
+export function validateGraphFile(graphPath, options = {}) {
   const abs = path.resolve(graphPath);
   if (!fs.existsSync(abs)) {
     throw new Error(`Graph file not found: ${abs}`);
   }
   const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
-  return { file: abs, ...validateGraph(parsed) };
+  return { file: abs, ...validateGraph(parsed, options) };
 }

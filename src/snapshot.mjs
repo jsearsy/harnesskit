@@ -1,22 +1,31 @@
 /**
- * HarnessKit v1.2.3 — Zero-Dependency Visual HUD Snapshot Exporter.
+ * HarnessKit Core v1.3.0 — Zero-Dependency Allowlist-Only Visual HUD Snapshot Exporter.
  *
- * Reads local .harness/ metadata (subharnesses, CONTEXT.md byte sizes, memory.jsonl,
- * failure-log.jsonl, graph.json, progress.md summary, .claude/agents/*.md, and
- * .claude/settings.json counts) and emits a self-contained JSON snapshot matching
- * the exact schema expected by HarnessKit HUD PWA's "Import Snapshot (.json)" loader.
+ * Default export policy (`includeLessons = false`, allowlist-only):
+ *   - Omits raw `memory.jsonl` lesson/nextRule/prose text and raw `failure-log.jsonl`
+ *     issue/symptom/rootCause/fix prose so private notes, internal URLs, or accidental
+ *     secrets never leak into HUD snapshots.
+ *   - Exports ONLY allowlisted totals, structured task/CDR IDs, maturity & configured-vs-verified
+ *     counts, graph topology, and explicit public citations.
+ *   - Pass `{ includeLessons: true }` (CLI `--include-lessons`) to opt in to raw prose fields.
  *
  * Privacy invariant (Tier-3 wall):
- *   Checks .harness/operator.local.json presence and .gitignore coverage ONLY.
- *   Private operator.local.json contents are NEVER read or exported.
+ *   Checks `.harness/operator.local.json` presence and `.gitignore` coverage ONLY.
+ *   Private `operator.local.json` contents are NEVER read or exported.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { auditRepo, isOperatorLocalIgnored } from './audit.mjs';
+import { readSafeTimelineEvents } from './timeline.mjs';
+import { parseJsonc } from './jsonc.mjs';
+import { summarizeDepartmentMemory } from './subharness.mjs';
 
-export const SNAPSHOT_SCHEMA_VERSION = '1.2.3';
+export const SNAPSHOT_SCHEMA_VERSION = '1.3.0';
 export const DEFAULT_SNAPSHOT_REL_PATH = '.harness/hud-snapshot.json';
+
+const STRUCTURED_ID_REGEX = /\b(?:CDR-\d{4,8}-\d+|PROP-\d+|SHIP-\d+|OPP-\d+|fail-\d+|[A-Z]{2,8}-\d{1,6})\b/g;
+const CDR_ID_REGEX = /\bCDR-\d{4,8}-\d+\b/g;
 
 function safeRead(filePath) {
   try {
@@ -30,7 +39,7 @@ function safeJson(filePath) {
   const raw = safeRead(filePath);
   if (!raw) return null;
   try {
-    return JSON.parse(raw);
+    return parseJsonc(raw);
   } catch {
     return null;
   }
@@ -38,7 +47,7 @@ function safeJson(filePath) {
 
 function parseJsonl(raw) {
   return String(raw || '')
-    .split('\n')
+    .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line) => {
@@ -51,11 +60,66 @@ function parseJsonl(raw) {
     .filter(Boolean);
 }
 
+function extractAllowlistedIds(text) {
+  const matches = String(text || '').match(STRUCTURED_ID_REGEX);
+  return matches ? [...new Set(matches)] : [];
+}
+
+function extractCdrIds(text) {
+  const matches = String(text || '').match(CDR_ID_REGEX);
+  return matches ? [...new Set(matches)] : [];
+}
+
+function sanitizeAllowlistedMemoryEntry(m, dept, index) {
+  const rawTask = String(m?.task || '');
+  const isInit = rawTask === 'subharness-init';
+  const ids = extractAllowlistedIds(`${m?.taskId || ''} ${rawTask}`);
+  const cdrIds = extractCdrIds(`${m?.taskId || ''} ${rawTask}`);
+  const taskId = isInit
+    ? 'subharness-init'
+    : String(m?.taskId || '').trim() || ids[0] || `task-${dept}-${index + 1}`;
+  const verifier = String(m?.verifiedBy || m?.reviewer || m?.evaluator || '').trim();
+  const independentlyVerified = Boolean(
+    m?.independentlyVerified === true ||
+      (verifier && verifier !== m?.agentId && verifier !== (m?.department || dept)) ||
+      m?.verificationEvidence
+  );
+
+  return {
+    timestamp: m?.timestamp || null,
+    department: m?.department || dept,
+    taskId,
+    cdrIds,
+    outcome: m?.outcome || 'pass',
+    agentId: m?.agentId || null,
+    delegatedBy: m?.delegatedBy || null,
+    independentlyVerified,
+    ...(Array.isArray(m?.publicCitations) && m.publicCitations.length > 0
+      ? { publicCitations: m.publicCitations.filter((c) => typeof c === 'string') }
+      : {}),
+  };
+}
+
+function sanitizeAllowlistedFailureEntry(f, index) {
+  const ids = extractAllowlistedIds(`${f?.id || ''} ${f?.taskId || ''}`);
+  const cdrIds = extractCdrIds(`${f?.id || ''} ${f?.taskId || ''} ${f?.promotedRuleId || ''}`);
+  return {
+    id: f?.id || `fail-${String(index + 1).padStart(3, '0')}`,
+    ts: f?.ts || f?.at || null,
+    category: f?.category || null,
+    layer: f?.layer || null,
+    status: f?.status || 'open',
+    promotedRuleId: f?.promotedRuleId || null,
+    taskId: f?.taskId || (ids.find((id) => id !== f?.id) || null),
+    cdrIds,
+  };
+}
+
 export function isHudSnapshotIgnored(absDir) {
   const gitignore = safeRead(path.join(absDir, '.gitignore'));
   if (!gitignore) return false;
   const lines = gitignore
-    .split('\n')
+    .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !l.startsWith('#'));
 
@@ -81,25 +145,30 @@ export function isHudSnapshotIgnored(absDir) {
   return ignored;
 }
 
-function deriveTracesFromSubharnesses(subharnesses) {
+function deriveTracesFromSubharnesses(subharnesses, { includeLessons = false } = {}) {
   const realTraces = [];
   const initTraces = [];
   for (const s of subharnesses) {
-    const realEntries = (s.memory || []).filter((m) => m.task && m.task !== 'subharness-init');
-    const picks = realEntries.length ? realEntries.slice(-2).reverse() : (s.memory || []).slice(-1);
+    const entries = s.memory || [];
+    const realEntries = entries.filter((m) => (m.task || m.taskId) && (m.task || m.taskId) !== 'subharness-init');
+    const picks = realEntries.length ? realEntries.slice(-2).reverse() : entries.slice(-1);
     for (let idx = 0; idx < picks.length; idx++) {
       const m = picks[idx];
+      const label = includeLessons ? m.task || m.taskId : m.taskId || `task-${s.department}-${idx + 1}`;
+      const isInit = label === 'subharness-init';
       const trace = {
         id: `trace-${s.department}-${m.timestamp || idx}`,
-        title: m.task,
+        title: label,
         department: s.department,
         agent: m.agentId || s.department,
         status: m.outcome || 'pass',
         wall: `${s.readOnlyOnCode ? 'Read-Only on Code' : 'Code Write Scoped'} · Allowed: ${(s.allowedPaths || []).slice(0, 2).join(', ') || 'scoped'} · Denied: .env*`,
         memoryTier: s.department === 'compliance' ? 'tier1' : 'tier2',
-        summary: m.lesson || m.metricDelta || 'Outcome logged to department memory.jsonl.',
+        summary: includeLessons
+          ? m.lesson || m.metricDelta || 'Outcome logged to department memory.jsonl.'
+          : `Outcome: ${m.outcome || 'pass'} (allowlist-only export; pass --include-lessons for prose)`,
       };
-      if (m.task === 'subharness-init') initTraces.push(trace);
+      if (isInit) initTraces.push(trace);
       else realTraces.push(trace);
     }
   }
@@ -118,7 +187,7 @@ function inspectProgressLedger(absDir) {
     };
   }
   const headings = raw
-    .split('\n')
+    .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => /^##\s+/.test(l));
   return {
@@ -131,7 +200,7 @@ function inspectProgressLedger(absDir) {
 
 export function exportHudSnapshot(
   repoDir,
-  { outputPath = null, repoName = null, writeFile = true } = {}
+  { outputPath = null, repoName = null, writeFile = true, includeLessons = false } = {}
 ) {
   const absDir = path.resolve(repoDir || process.cwd());
   if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
@@ -165,10 +234,32 @@ export function exportHudSnapshot(
   const operatorLocalPresent = fs.existsSync(path.join(absDir, '.harness', 'operator.local.json'));
   const operatorLocalGitignored = isOperatorLocalIgnored(absDir);
 
-  // Graph, failure log, and progress ledger metadata
+  // Graph, failure log, decision timeline, and progress ledger metadata
   const graph = safeJson(path.join(absDir, '.harness', 'graph.json'));
-  const failures = parseJsonl(safeRead(path.join(absDir, '.harness', 'failure-log.jsonl')));
+  const rawFailures = parseJsonl(safeRead(path.join(absDir, '.harness', 'failure-log.jsonl')));
+  const failures = includeLessons
+    ? rawFailures
+    : rawFailures.map((f, idx) => sanitizeAllowlistedFailureEntry(f, idx));
+  const timeline = readSafeTimelineEvents(absDir);
   const progress = inspectProgressLedger(absDir);
+
+  const cdrSet = new Set();
+  const publicCitationSet = new Set();
+  const aggregateExecution = {
+    assigned: 0,
+    attempted: 0,
+    blocked: 0,
+    delivered: 0,
+    failed: 0,
+    warn: 0,
+    independentlyVerified: 0,
+  };
+
+  for (const f of rawFailures) {
+    for (const cid of extractCdrIds(`${f?.id || ''} ${f?.taskId || ''} ${f?.promotedRuleId || ''}`)) {
+      cdrSet.add(cid);
+    }
+  }
 
   // Sub-harnesses
   const subharnesses = [];
@@ -185,6 +276,24 @@ export function exportHudSnapshot(
       const cfg = safeJson(path.join(deptDir, 'config.json')) || {};
       const ctxRaw = safeRead(path.join(deptDir, 'CONTEXT.md'));
       const memRaw = safeRead(path.join(deptDir, 'memory.jsonl'));
+      const rawMemory = parseJsonl(memRaw);
+      const executionSummary = summarizeDepartmentMemory(rawMemory, dept);
+
+      for (const k of Object.keys(aggregateExecution)) {
+        aggregateExecution[k] += executionSummary[k];
+      }
+
+      const exportedMemory = includeLessons
+        ? rawMemory
+        : rawMemory.map((m, idx) => {
+            const safe = sanitizeAllowlistedMemoryEntry(m, dept, idx);
+            for (const cid of safe.cdrIds) cdrSet.add(cid);
+            if (Array.isArray(safe.publicCitations)) {
+              for (const cit of safe.publicCitations) publicCitationSet.add(cit);
+            }
+            return safe;
+          });
+
       subharnesses.push({
         department: dept,
         displayName: cfg.displayName || dept,
@@ -195,19 +304,22 @@ export function exportHudSnapshot(
         deniedPaths: Array.isArray(cfg?.permissions?.deniedPaths) ? cfg.permissions.deniedPaths : [],
         approvalGates: Array.isArray(cfg.approvalGates) ? cfg.approvalGates : [],
         handoffTargets: Array.isArray(cfg.handoffTargets) ? cfg.handoffTargets : [],
-        memory: parseJsonl(memRaw),
+        executionSummary,
+        memory: exportedMemory,
       });
     }
   }
 
-  const traces = deriveTracesFromSubharnesses(subharnesses);
+  const traces = deriveTracesFromSubharnesses(subharnesses, { includeLessons });
   const snapshot = {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
     exportedAt: new Date().toISOString(),
+    exportPolicy: includeLessons ? 'full-with-lessons' : 'allowlist-only',
     repoName: repoName || path.basename(absDir),
     sourceMode: 'snapshot',
     maturityLevel: audit.maturityLevel,
     maturityScore: audit.score,
+    capabilities: audit.capabilities,
     hasStopHook,
     denyRuleCount,
     nativeAgents,
@@ -216,11 +328,22 @@ export function exportHudSnapshot(
       operatorLocalGitignored,
       note: 'Presence & .gitignore verified only — private Tier 3 contents are NEVER read or exported.',
     },
+    totals: {
+      departments: subharnesses.length,
+      ...aggregateExecution,
+      failures: rawFailures.length,
+      openFailures: rawFailures.filter((f) => (f.status || 'open') === 'open').length,
+      promotedFailures: rawFailures.filter((f) => f.status === 'promoted').length,
+    },
+    cdrIds: [...cdrSet].sort(),
+    publicCitations: [...publicCitationSet].sort(),
     progress,
     graph,
     subharnesses,
     failures,
     traces,
+    timeline,
+    timelineCount: timeline.length,
   };
 
   const serialized = JSON.stringify(snapshot, null, 2) + '\n';
@@ -239,16 +362,19 @@ export function exportHudSnapshot(
     repoDir: absDir,
     outputPath: writeFile ? resolvedOut : null,
     written: Boolean(writeFile),
+    exportPolicy: snapshot.exportPolicy,
     bytes: Buffer.byteLength(serialized, 'utf8'),
     snapshotGitignored,
     summary: {
       repoName: snapshot.repoName,
+      exportPolicy: snapshot.exportPolicy,
       maturityLevel: snapshot.maturityLevel,
       maturityScore: snapshot.maturityScore,
       subharnessCount: subharnesses.length,
       nativeAgentCount: nativeAgents.length,
       failureCount: failures.length,
       traceCount: traces.length,
+      timelineCount: timeline.length,
       hasGraph: Boolean(graph),
       hasProgress: progress.present,
       tier3Presence: snapshot.tier3Presence,
@@ -270,11 +396,11 @@ export function formatSnapshotSummary(res) {
     : 'tip: add .harness/hud-snapshot.json to .gitignore before committing';
 
   const lines = [
-    `HarnessKit HUD Snapshot Exported (${res.bytes} bytes)`,
+    `HarnessKit HUD Snapshot Exported (${res.bytes} bytes, policy: ${s.exportPolicy})`,
     ``,
     `- File: ${relOut} (${giNote})`,
     `- Repo: ${s.repoName} | Level ${s.maturityLevel} (${s.maturityScore}/100)`,
-    `- Captured: ${s.subharnessCount} sub-harness(es), ${s.nativeAgentCount} native agent(s), ${s.failureCount} failure gate(s), ${s.traceCount} trace(s)`,
+    `- Captured: ${s.subharnessCount} sub-harness(es), ${s.nativeAgentCount} native agent(s), ${s.failureCount} failure gate(s), ${s.traceCount} trace(s), ${s.timelineCount} timeline event(s)`,
     `- Tier-3 Privacy: .harness/operator.local.json ${t3Status}`,
     ``,
     `Next: Open HarnessKit HUD (https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/) and drag ${relOut} onto "Import Snapshot (.json)".`,

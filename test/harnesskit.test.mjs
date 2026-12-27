@@ -165,8 +165,8 @@ test('v1.2 progressive upgrade promotes L4 -> L6 (team) -> L7 (org) without clob
     assert.ok(fs.existsSync(path.join(dir, '.harness/features.json')));
     assert.ok(fs.existsSync(path.join(dir, '.harness/init.sh')));
     assert.ok(fs.existsSync(path.join(dir, '.harness/graph.json')));
-    const builderMd = fs.readFileSync(path.join(dir, '.claude/agents/builder.md'), 'utf8');
-    const reviewerMd = fs.readFileSync(path.join(dir, '.claude/agents/reviewer.md'), 'utf8');
+    const builderMd = fs.readFileSync(path.join(dir, '.claude/agents/builder.md'), 'utf8').replace(/\r\n/g, '\n');
+    const reviewerMd = fs.readFileSync(path.join(dir, '.claude/agents/reviewer.md'), 'utf8').replace(/\r\n/g, '\n');
     assert.match(builderMd, /^---\nname: builder\n/);
     assert.match(reviewerMd, /^---\nname: reviewer\n/);
     assert.match(reviewerMd, /disallowedTools:.*Edit.*Write.*Bash/);
@@ -292,12 +292,14 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   const market = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/marketplace.json'), 'utf8'));
   const dirPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin/.claude-plugin/plugin.json'), 'utf8'));
   const mcp = JSON.parse(fs.readFileSync(path.join(ROOT, '.mcp.json'), 'utf8'));
-  const skill = fs.readFileSync(path.join(ROOT, 'skills/harness-loop-graph-architect/SKILL.md'), 'utf8');
+  const skill = fs
+    .readFileSync(path.join(ROOT, 'skills/harness-loop-graph-architect/SKILL.md'), 'utf8')
+    .replace(/\r\n/g, '\n');
 
   assert.equal(plugin.name, 'harnesskit');
-  assert.equal(plugin.version, '1.2.3');
+  assert.equal(plugin.version, '1.3.0');
   assert.equal(market.plugins[0].name, 'harnesskit');
-  assert.equal(market.plugins[0].version, '1.2.3');
+  assert.equal(market.plugins[0].version, '1.3.0');
   assert.equal(dirPlugin.name, 'repo-harness-architect');
   assert.equal(dirPlugin.displayName, 'Repo Harness & Loop-Graph Architect');
   assert.equal(dirPlugin.version, '1.2.3');
@@ -318,10 +320,10 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   assert.match(skill, /^---\nname:\s*harness-loop-graph-architect\ndescription:/);
 });
 
-test('stdio MCP server v1.2.3 exposes 11 tools including harness_quickstart_repo, harness_upgrade_tier, and harness_export_snapshot', async () => {
+test('stdio MCP server v1.3.0 with --allow-writes exposes all 11 tools including harness_quickstart_repo, harness_upgrade_tier, and harness_export_snapshot', async () => {
   const dir = makeTempRepo();
   try {
-    const child = spawn('node', [path.join(ROOT, 'bin/harnesskit.mjs'), 'mcp'], {
+    const child = spawn('node', [path.join(ROOT, 'bin/harnesskit.mjs'), 'mcp', '--allow-writes'], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
@@ -370,7 +372,8 @@ test('stdio MCP server v1.2.3 exposes 11 tools including harness_quickstart_repo
 
     assert.equal(responses.length, 5);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[0].result.serverInfo.version, '1.2.3');
+    assert.equal(responses[0].result.serverInfo.version, '1.3.0');
+    assert.equal(responses[0].result.serverInfo.mode, 'read-write');
     assert.equal(responses[1].result.tools.length, 11);
     const toolNames = responses[1].result.tools.map((t) => t.name);
     assert.ok(toolNames.includes('harness_quickstart_repo'));
@@ -711,9 +714,10 @@ test('v1.2.3 harnesskit snapshot matches HUD PWA schema, gitignores hud-snapshot
     assert.equal(rawFile.includes(PRIVATE_SENTINEL), false);
     assert.equal(JSON.stringify(res).includes(PRIVATE_SENTINEL), false);
 
-    // Verify exact HUD PWA Import Snapshot schema fields
+    // Verify exact HUD PWA Import Snapshot schema fields (allowlist-only default in v1.3.0)
     const snap = JSON.parse(rawFile);
     assert.equal(snap.schemaVersion, SNAPSHOT_SCHEMA_VERSION);
+    assert.equal(snap.exportPolicy, 'allowlist-only');
     assert.equal(snap.sourceMode, 'snapshot');
     assert.equal(snap.maturityLevel, 7);
     assert.equal(snap.maturityScore, 100);
@@ -732,11 +736,18 @@ test('v1.2.3 harnesskit snapshot matches HUD PWA schema, gitignores hud-snapshot
     assert.equal(eng.readOnlyOnCode, false);
     assert.equal(eng.hasNativeAgent, true);
     assert.ok(eng.contextBytes > 0 && eng.contextBytes <= ICM_MAX_CONTEXT_BYTES);
-    assert.ok(eng.memory.some((m) => m.task === 'SHIP-123: Build HUD snapshot exporter'));
+    assert.ok(eng.memory.some((m) => m.taskId === 'SHIP-123'));
+    assert.equal(rawFile.includes('Keep Tier-3 operator.local.json unreadable by snapshot tools.'), false);
     assert.equal(snap.failures.length, 1);
     assert.equal(snap.failures[0].layer, 'harness');
+    assert.equal('symptom' in snap.failures[0], false);
     assert.ok(Array.isArray(snap.traces) && snap.traces.length >= 1);
-    assert.equal(snap.traces[0].title, 'SHIP-123: Build HUD snapshot exporter');
+    assert.equal(snap.traces[0].title, 'SHIP-123');
+
+    // Explicit opt-in includeLessons restores raw task/lesson prose
+    const fullSnap = exportHudSnapshot(dir, { writeFile: false, includeLessons: true });
+    assert.equal(fullSnap.exportPolicy, 'full-with-lessons');
+    assert.equal(fullSnap.snapshot.traces[0].title, 'SHIP-123: Build HUD snapshot exporter');
 
     // 2. CLI default summary & --stdout mode
     const cliSummary = execFileSync('node', [bin, 'snapshot', dir], { encoding: 'utf8' });
