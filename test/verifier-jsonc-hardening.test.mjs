@@ -25,7 +25,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.resolve(__dirname, '../bin/harnesskit.mjs');
 const PROJECT_ROOT = path.resolve(__dirname, '../../..');
 
-function makeTempDir(prefix = 'harnesskit-melt-') {
+function makeTempDir(prefix = 'harnesskit-verifier-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -33,7 +33,7 @@ test('Bug #1: normalizeFailureOutput strips ANSI, duration_ms, durations, ISO/wa
   const sampleA = [
     '\u001b[31mFAIL\u001b[0m src/player.test.mjs   ',
     '  AssertionError: expected 3 to equal 4 at 0x7fff5fbff8a0   ',
-    '  temp: /tmp/melt-run-abc123/arena.gd:42:11',
+    '  temp: /tmp/sample-run-abc123/arena.gd:42:11',
     '  timestamp: 2026-12-27T15:01:02.123Z (15:01:02)',
     '  duration_ms: 142.817',
     '  elapsed: 1.25s / 45 sec / 2 min / 89ms   ',
@@ -42,7 +42,7 @@ test('Bug #1: normalizeFailureOutput strips ANSI, duration_ms, durations, ISO/wa
   const sampleB = [
     '\u001b[33mFAIL\u001b[0m src/player.test.mjs',
     '  AssertionError: expected 3 to equal 4 at 0xdeadbeef0014',
-    '  temp: /tmp/melt-run-xyz987/arena.gd:99:4',
+    '  temp: /tmp/sample-run-xyz987/arena.gd:99:4',
     '  timestamp: 2026-12-27T15:09:59.987Z (15:09:59)',
     '  duration_ms: 918.004',
     '  elapsed: 9.81s / 12 sec / 7 min / 412ms',
@@ -52,14 +52,14 @@ test('Bug #1: normalizeFailureOutput strips ANSI, duration_ms, durations, ISO/wa
   const normB = normalizeFailureOutput(sampleB);
   assert.equal(normA, normB);
   assert.doesNotMatch(normA, /\u001b/);
-  assert.doesNotMatch(normA, /142\.817|0x7fff|melt-run-abc123|15:01:02/);
+  assert.doesNotMatch(normA, /142\.817|0x7fff|sample-run-abc123|15:01:02/);
 
   const fpA = hashFailure('npm test', sampleA);
   const fpB = hashFailure('npm test', sampleB);
   assert.equal(fpA, fpB);
 
   // Confirm convergence tracker trips stalled breaker on 3 runs with different volatile noise
-  const dir = makeTempDir('melt-bug1-');
+  const dir = makeTempDir('verifier-bug1-');
   try {
     const r1 = recordLoopIteration(dir, { command: 'npm test', exitCode: 1, output: sampleA, maxSameError: 3 });
     assert.equal(r1.status, 'converging');
@@ -83,7 +83,7 @@ test('Bug #1: normalizeFailureOutput strips ANSI, duration_ms, durations, ISO/wa
 
 test('Bug #2: circuit breaker never fails open on subsequent failures, workspace edits, or repeat runs; supports --reset-breaker', () => {
   // Part A: convergence.mjs API
-  const dir = makeTempDir('melt-bug2-api-');
+  const dir = makeTempDir('verifier-bug2-api-');
   try {
     fs.writeFileSync(path.join(dir, 'game.gd'), 'var hp = 10\n');
 
@@ -136,7 +136,7 @@ test('Bug #2: circuit breaker never fails open on subsequent failures, workspace
   }
 
   // Part B: live scaffolded .harness/verify-loop.mjs end-to-end execution
-  const repoDir = makeTempDir('melt-bug2-cli-');
+  const repoDir = makeTempDir('verifier-bug2-cli-');
   try {
     fs.writeFileSync(path.join(repoDir, 'mode.txt'), 'A\n');
     fs.writeFileSync(
@@ -151,7 +151,7 @@ process.exit(1);
     );
     fs.writeFileSync(
       path.join(repoDir, 'package.json'),
-      JSON.stringify({ name: 'melt-breaker-test', scripts: { test: 'node run-test.mjs' } }, null, 2)
+      JSON.stringify({ name: 'verifier-breaker-test', scripts: { test: 'node run-test.mjs' } }, null, 2)
     );
     minimalRepo(repoDir);
 
@@ -227,7 +227,7 @@ test('Bug #3: JSONC comments & trailing commas preserve existing .claude/setting
   assert.ok(stripped.includes('https://example.com/docs//keep/*not-a-comment*/'));
 
   // End-to-end merge via quickstartRepo preserves every pre-existing rule & hook without duplicates
-  const dir = makeTempDir('melt-bug3-jsonc-');
+  const dir = makeTempDir('verifier-bug3-jsonc-');
   try {
     fs.writeFileSync(
       path.join(dir, 'package.json'),
@@ -263,7 +263,7 @@ test('Bug #3: JSONC comments & trailing commas preserve existing .claude/setting
   }
 
   // Unparseable broken JSON -> NEVER wiped to {}, backup created, original preserved intact!
-  const brokenDir = makeTempDir('melt-bug3-broken-');
+  const brokenDir = makeTempDir('verifier-bug3-broken-');
   try {
     fs.writeFileSync(
       path.join(brokenDir, 'package.json'),
@@ -288,7 +288,7 @@ test('Bug #3: JSONC comments & trailing commas preserve existing .claude/setting
 
 test('Bug #4: six hollow stub files score < 25/100 (FAIL), unrecognized repo installs fail-closed VERIFY_CMD_UNCONFIGURED sentinel, expanded runners detected, and host workspace still scores 100/100', () => {
   // 1. Six hollow stub files (the "theater" trap) MUST score < 25/100
-  const hollowDir = makeTempDir('melt-bug4-hollow-');
+  const hollowDir = makeTempDir('verifier-bug4-hollow-');
   try {
     fs.mkdirSync(path.join(hollowDir, '.claude'), { recursive: true });
     fs.mkdirSync(path.join(hollowDir, '.harness'), { recursive: true });
@@ -341,10 +341,10 @@ test('Bug #4: six hollow stub files score < 25/100 (FAIL), unrecognized repo ins
     fs.rmSync(hollowDir, { recursive: true, force: true });
   }
 
-  // 2. Unrecognized Godot repo (like MELT without test runner) MUST NOT install silent always-pass check
-  const godotDir = makeTempDir('melt-bug4-godot-');
+  // 2. Unrecognized Godot repo (without a configured test runner) MUST NOT install silent always-pass check
+  const godotDir = makeTempDir('verifier-bug4-godot-');
   try {
-    fs.writeFileSync(path.join(godotDir, 'project.godot'), '[application]\nconfig/name="MELT"\n');
+    fs.writeFileSync(path.join(godotDir, 'project.godot'), '[application]\nconfig/name="SampleGame"\n');
     const stack = detectRepoStack(godotDir);
     assert.ok(stack.languages.includes('godot'));
     assert.equal(stack.testCommand, null);
@@ -368,7 +368,7 @@ test('Bug #4: six hollow stub files score < 25/100 (FAIL), unrecognized repo ins
   }
 
   // 3. Expanded stack detection: justfile, CMakeLists.txt, scripts/test.sh
-  const runnersDir = makeTempDir('melt-bug4-runners-');
+  const runnersDir = makeTempDir('verifier-bug4-runners-');
   try {
     fs.writeFileSync(path.join(runnersDir, 'justfile'), 'test:\n  echo running\n');
     assert.equal(detectRepoStack(runnersDir).testCommand, 'just test');
@@ -394,9 +394,9 @@ test('Bug #4: six hollow stub files score < 25/100 (FAIL), unrecognized repo ins
 });
 
 test('Bonus: `harnesskit init --minimal` installs ONLY the 2 high-leverage guardrails with zero extra ceremony', () => {
-  const dir = makeTempDir('melt-minimal-');
+  const dir = makeTempDir('verifier-minimal-');
   try {
-    fs.writeFileSync(path.join(dir, 'project.godot'), '[application]\nconfig/name="MELT"\n');
+    fs.writeFileSync(path.join(dir, 'project.godot'), '[application]\nconfig/name="SampleGame"\n');
     fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'scripts/test.sh'), '#!/usr/bin/env bash\nexit 0\n');
 

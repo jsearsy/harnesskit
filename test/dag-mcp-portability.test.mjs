@@ -19,16 +19,16 @@ const ROOT = path.resolve(__dirname, '..');
 const CLI = path.join(ROOT, 'bin/harnesskit.mjs');
 const PROJECT_ROOT = path.resolve(ROOT, '../..');
 
-function makeTempRepo(prefix = 'harnesskit-traderbot-') {
+function makeTempRepo(prefix = 'harnesskit-hardening-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   fs.writeFileSync(
     path.join(dir, 'package.json'),
-    JSON.stringify({ name: 'traderbot-sim', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2)
+    JSON.stringify({ name: 'sample-sim', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2)
   );
   return dir;
 }
 
-test('Traderbot #1: Cyclic graph.json fails audit (never 100/100), exposes Configured vs. Verified, and scans nested ICM files', () => {
+test('Hardening #1: Cyclic graph.json fails audit (never 100/100), exposes Configured vs. Verified, and scans nested ICM files', () => {
   const dir = makeTempRepo('tb-fix1-');
   try {
     scaffoldRepo(dir);
@@ -94,7 +94,7 @@ test('Traderbot #1: Cyclic graph.json fails audit (never 100/100), exposes Confi
   }
 });
 
-test('Traderbot #2: Strict CI verifier ALWAYS exits non-zero on repeated failures/breaker trip; --claude-stop-adapter writes per-task loop-state.<id>.json with FAILED_BREAKER_TRIPPED; Rust does not blindly prepend cargo clippy', () => {
+test('Hardening #2: Strict CI verifier ALWAYS exits non-zero on repeated failures/breaker trip; --claude-stop-adapter writes per-task loop-state.<id>.json with FAILED_BREAKER_TRIPPED; Rust does not blindly prepend cargo clippy', () => {
   const dir = makeTempRepo('tb-fix2-');
   try {
     fs.writeFileSync(
@@ -171,7 +171,7 @@ test('Traderbot #2: Strict CI verifier ALWAYS exits non-zero on repeated failure
     // 4. Rust repo does NOT blindly prepend `cargo clippy -- -D warnings`
     const rustDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-rust-'));
     try {
-      fs.writeFileSync(path.join(rustDir, 'Cargo.toml'), '[package]\nname = "traderbot"\nversion = "0.1.0"\n');
+      fs.writeFileSync(path.join(rustDir, 'Cargo.toml'), '[package]\nname = "sample_crate"\nversion = "0.1.0"\n');
       const rustStack = detectRepoStack(rustDir);
       assert.equal(rustStack.testCommand, 'cargo test');
       assert.equal(rustStack.lintCommand, null);
@@ -188,7 +188,7 @@ test('Traderbot #2: Strict CI verifier ALWAYS exits non-zero on repeated failure
   }
 });
 
-test('Traderbot #3: 5 synthetic "blocked" tasks in subharness memory report delivered=0 and FAIL L7_RUNTIME_DELEGATION_EVIDENCE', () => {
+test('Hardening #3: 5 synthetic "blocked" tasks in subharness memory report delivered=0 and FAIL L7_RUNTIME_DELEGATION_EVIDENCE', () => {
   const dir = makeTempRepo('tb-fix3-');
   try {
     upgradeRepo(dir, { tier: 'org' });
@@ -248,7 +248,7 @@ test('Traderbot #3: 5 synthetic "blocked" tasks in subharness memory report deli
   }
 });
 
-test('Traderbot #4: Un-gated or side-branch-gated graph fails `graph --strict-gates` (exit 1) while properly downstream-gated graph passes (exit 0)', () => {
+test('Hardening #4: Un-gated or side-branch-gated graph fails `graph --strict-gates` (exit 1) while properly downstream-gated graph passes (exit 0)', () => {
   const dir = makeTempRepo('tb-fix4-');
   try {
     // Side-branch gate: `deploy` terminal node bypasses both `side_evaluator` and `side_gate`!
@@ -328,7 +328,7 @@ test('Traderbot #4: Un-gated or side-branch-gated graph fails `graph --strict-ga
   }
 });
 
-test('Traderbot #5: CRLF (\\r\\n) skill frontmatter & gitattributes portability pass identically to LF', () => {
+test('Hardening #5: CRLF (\\r\\n) skill frontmatter & gitattributes portability pass identically to LF', () => {
   const gitattributes = fs.readFileSync(path.join(ROOT, '.gitattributes'), 'utf8');
   assert.match(gitattributes, /\*\.mjs\s+text\s+eol=lf/);
   assert.match(gitattributes, /\*\.md\s+text\s+eol=lf/);
@@ -360,9 +360,9 @@ test('Traderbot #5: CRLF (\\r\\n) skill frontmatter & gitattributes portability 
   }
 });
 
-test('Traderbot #6: Default snapshot omits raw synthetic lesson/URL/issue secrets unless --include-lessons is passed', () => {
+test('Hardening #6: Default snapshot omits raw synthetic lesson/URL/issue secrets unless --include-lessons is passed', () => {
   const dir = makeTempRepo('tb-fix6-');
-  const LESSON_SECRET = 'INTERNAL_TRADERBOT_ALPHA_STRATEGY_https://internal.broker.local/desk/991';
+  const LESSON_SECRET = 'INTERNAL_SAMPLE_ALPHA_STRATEGY_https://internal.broker.local/desk/991';
   const FAILURE_SECRET = 'PRIVATE_STACK_TRACE_https://staging.internal/secret-endpoint';
   try {
     upgradeRepo(dir, { tier: 'org' });
@@ -407,7 +407,7 @@ test('Traderbot #6: Default snapshot omits raw synthetic lesson/URL/issue secret
   }
 });
 
-test('Traderbot #7: Default MCP server runs in read-only mode blocking write tools, and exposes write tools ONLY with --allow-writes', async () => {
+test('Hardening #7: Default MCP server runs in read-only mode blocking write tools, and exposes write tools ONLY with --allow-writes', async () => {
   const dir = makeTempRepo('tb-fix7-');
   try {
     // 1. Direct JSON-RPC read-only default check
