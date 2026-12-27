@@ -1,11 +1,13 @@
 /**
- * HarnessKit v1.2 — Multi-Department Sub-Harness, Native Sub-Agent Generator
- * & Persistent Memory Write-Back Engine.
+ * HarnessKit v1.2.2 — Multi-Department & C-Suite Sub-Harness, Native Sub-Agent Generator,
+ * Explicit Human Gate & Persistent Memory Write-Back Engine.
  *
- * Implements scoped company sub-harnesses (engineering, product, marketing, finance, compliance)
- * with isolated permissions, <2 KB ICM department context routers, native Claude Code
- * .claude/agents/<dept>.md definitions, <1 KB coordinator routing contract, human approval gates,
- * and append-only outcome-to-memory feedback loops (.harness/subharnesses/<dept>/memory.jsonl).
+ * Implements scoped company sub-harnesses (default 5-department operational mode or
+ * opt-in 6-department `--preset c-suite` adding `ceo`) with isolated permissions,
+ * explicit non-delegable Human Gate boundaries, <2 KB ICM department context routers,
+ * native Claude Code `.claude/agents/<dept>.md` definitions, Coordinator-mediated
+ * `HANDOFF_WRITE_REQUEST` persistence for read-only / no-Bash agents, <1 KB coordinator
+ * routing contract, and append-only outcome-to-memory feedback loops.
  */
 
 import fs from 'node:fs';
@@ -13,11 +15,43 @@ import path from 'node:path';
 import { detectRepoStack } from './audit.mjs';
 
 export const DEFAULT_DEPARTMENTS = ['engineering', 'product', 'marketing', 'finance', 'compliance'];
+export const CSUITE_DEPARTMENTS = ['ceo', ...DEFAULT_DEPARTMENTS];
+export const SUBHARNESS_PRESETS = {
+  default: DEFAULT_DEPARTMENTS,
+  'c-suite': CSUITE_DEPARTMENTS,
+};
+export const HUMAN_GATE_DEFAULTS = {
+  owner: 'Human Operator / Board Chair',
+  nonDelegable: [
+    'spend-above-zero',
+    'legal-tax-and-entity-filings',
+    'kyb-and-payout-rails',
+    'credentials-secrets-and-auth-gates',
+    'irreversible-public-commitments',
+  ],
+};
 export const VALID_OUTCOMES = ['pass', 'fail', 'blocked'];
 export const ICM_MAX_CONTEXT_BYTES = 2048;
 export const COORDINATOR_MAX_BYTES = 1024;
 
 const DEPARTMENT_TEMPLATES = {
+  ceo: {
+    displayName: 'Chief Executive Officer Sub-Harness',
+    role: 'Audit cross-department bottlenecks, detect idle capacity, and package decision-ready Board Proposals for the Human Operator without modifying production code or spending money.',
+    goals: [
+      'Identify the #1 cross-department flywheel bottleneck and proactively draft 1-page Board Proposals under docs/executive/proposals/.',
+      'Detect idle departments and propose high-ROI $0 sprints with cross-department sign-offs, kill criteria, and 3 decision options.',
+    ],
+    allowedPaths: ['docs/executive/**', '.harness/subharnesses/ceo/**'],
+    deniedPaths: ['src/**', 'products/**', 'migrations/**', '.claude/**', '.env*', '**/secrets/**', 'budget_ledger.json', '**/billing/**'],
+    deniedCommands: ['git commit*', 'git push*', 'rm -rf *', 'npm publish*', 'forge deploy*', 'stripe *', 'gcloud billing*'],
+    readOnlyOnCode: true,
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob'],
+    disallowedTools: ['Bash', 'NotebookEdit'],
+    approvalGates: ['any-dollar-spend', 'strategic-pivot', 'new-product-greenlight', 'legal-kyb-filing', 'org-charter-change'],
+    handoffTargets: ['product', 'finance', 'engineering', 'marketing', 'compliance'],
+    routeTrigger: 'Strategy, Board Proposals, bottlenecks, idle depts',
+  },
   engineering: {
     displayName: 'Engineering Sub-Harness',
     role: 'Build, test, and harden software increments behind deterministic verification loops.',
@@ -33,7 +67,7 @@ const DEPARTMENT_TEMPLATES = {
     disallowedTools: ['NotebookEdit'],
     approvalGates: ['production-deploy', 'schema-migration', 'external-spend'],
     handoffTargets: ['product', 'compliance', 'marketing'],
-    routeTrigger: 'Code, tests, build pipelines, bug fixes, and refactors',
+    routeTrigger: 'Code, tests, CI, bug fixes, refactors',
   },
   product: {
     displayName: 'Product & Specification Sub-Harness',
@@ -50,7 +84,7 @@ const DEPARTMENT_TEMPLATES = {
     disallowedTools: ['Bash', 'NotebookEdit'],
     approvalGates: ['pricing-change', 'major-scope-pivot', 'public-roadmap-release'],
     handoffTargets: ['engineering', 'marketing', 'compliance'],
-    routeTrigger: 'PRDs, user research, roadmap prioritization, and acceptance specs',
+    routeTrigger: 'PRDs, cold-start UX, roadmaps, specs',
   },
   marketing: {
     displayName: 'Marketing & GTM Sub-Harness',
@@ -67,7 +101,7 @@ const DEPARTMENT_TEMPLATES = {
     disallowedTools: ['Bash', 'NotebookEdit'],
     approvalGates: ['paid-ad-spend', 'public-launch-post', 'external-outreach-send'],
     handoffTargets: ['product', 'finance', 'engineering'],
-    routeTrigger: 'Launch copy, marketplace listings, SEO, and GTM campaigns',
+    routeTrigger: 'Listings, SEO/GEO, launch copy, GTM',
   },
   finance: {
     displayName: 'Finance & Capital Allocation Sub-Harness',
@@ -84,7 +118,7 @@ const DEPARTMENT_TEMPLATES = {
     disallowedTools: ['Bash', 'NotebookEdit'],
     approvalGates: ['any-dollar-spend', 'pricing-change', 'vendor-contract-kyb'],
     handoffTargets: ['engineering', 'marketing'],
-    routeTrigger: 'Spend ledgers, unit economics, pricing models, and telemetry reconciliation',
+    routeTrigger: 'Ledgers, unit economics, pricing, telemetry',
   },
   compliance: {
     displayName: 'Compliance & Independent Evaluator Sub-Harness',
@@ -101,7 +135,7 @@ const DEPARTMENT_TEMPLATES = {
     disallowedTools: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'],
     approvalGates: ['policy-release', 'marketplace-submission', 'security-advisory'],
     handoffTargets: ['engineering', 'product', 'finance'],
-    routeTrigger: 'Security audits, privacy/license checks, and independent pre-release sign-off',
+    routeTrigger: 'Audits, privacy/license, release sign-off',
   },
 };
 
@@ -113,7 +147,28 @@ function normalizeDeptName(name) {
     .replace(/^-+|-+$/g, '');
 }
 
-export function buildDepartmentConfig(dept, stack) {
+function resolveHumanGate(override) {
+  const src = override && typeof override === 'object' ? override : HUMAN_GATE_DEFAULTS;
+  return {
+    owner: String(src.owner || HUMAN_GATE_DEFAULTS.owner),
+    nonDelegable:
+      Array.isArray(src.nonDelegable) && src.nonDelegable.length > 0
+        ? [...src.nonDelegable]
+        : [...HUMAN_GATE_DEFAULTS.nonDelegable],
+  };
+}
+
+function agentRequiresCoordinatorHandoff(cfg) {
+  const tools = Array.isArray(cfg.permissions?.tools) ? cfg.permissions.tools : [];
+  const disallowedTools = Array.isArray(cfg.permissions?.disallowedTools) ? cfg.permissions.disallowedTools : [];
+  const isStrictReadOnly =
+    (!tools.includes('Write') && !tools.includes('Edit') && !tools.includes('Bash')) ||
+    (disallowedTools.includes('Write') && disallowedTools.includes('Bash'));
+  const lacksBash = !tools.includes('Bash') || disallowedTools.includes('Bash');
+  return isStrictReadOnly || lacksBash;
+}
+
+export function buildDepartmentConfig(dept, stack, options = {}) {
   const tpl = DEPARTMENT_TEMPLATES[dept] || {
     displayName: `${dept.charAt(0).toUpperCase() + dept.slice(1)} Sub-Harness`,
     role: `Scoped autonomous sub-harness for the ${dept} department.`,
@@ -130,7 +185,7 @@ export function buildDepartmentConfig(dept, stack) {
   };
 
   return {
-    schemaVersion: '1.2.0',
+    schemaVersion: '1.3.0',
     department: dept,
     displayName: tpl.displayName,
     role: tpl.role,
@@ -144,6 +199,7 @@ export function buildDepartmentConfig(dept, stack) {
       disallowedTools: tpl.disallowedTools,
     },
     approvalGates: tpl.approvalGates,
+    humanGate: resolveHumanGate(options?.humanGate),
     verificationCommand: dept === 'engineering' ? stack.testCommand || 'npm test' : null,
     handoffTargets: tpl.handoffTargets,
     icmMaxBytes: ICM_MAX_CONTEXT_BYTES,
@@ -153,7 +209,13 @@ export function buildDepartmentConfig(dept, stack) {
   };
 }
 
-function buildDepartmentContextMd(cfg) {
+export function buildDepartmentContextMd(cfg) {
+  const humanGate = resolveHumanGate(cfg.humanGate);
+  const useHandoff = agentRequiresCoordinatorHandoff(cfg);
+  const writeBackLine = useHandoff
+    ? `- Because Bash write-back is disabled, return a \`HANDOFF_WRITE_REQUEST\` JSON block in your final report so the Coordinator persists the outcome to \`${cfg.memoryFile}\`.`
+    : `- After completing or failing a task, record the outcome via \`harnesskit subharness log --department ${cfg.department}\` (or MCP tool \`harness_log_outcome\`).`;
+
   return `# ${cfg.displayName} (\`${cfg.department}\`)
 
 > Scoped ICM context router (< 2 KB). Inherit root invariants from \`AGENTS.md\` without duplicating global prose.
@@ -166,10 +228,11 @@ ${cfg.goals.map((g) => `- ${g}`).join('\n')}
 - **Denied Paths:** ${cfg.permissions.deniedPaths.map((p) => `\`${p}\``).join(', ')}
 - **Read-Only on Prod Code:** \`${cfg.permissions.readOnlyOnCode}\`
 - **Human Approval Gates:** ${cfg.approvalGates.map((g) => `\`${g}\``).join(', ')}
+- **Human Gate (${humanGate.owner}):** ${humanGate.nonDelegable.map((g) => `\`${g}\``).join(', ')}
 ${cfg.verificationCommand ? `- **Verification Command:** \`${cfg.verificationCommand}\`\n` : ''}
 ## Continuous Memory Feedback Loop
 - Before starting a task, read the last 10 entries in \`${cfg.memoryFile}\` to avoid repeating prior mistakes.
-- After completing or failing a task, record the outcome via \`harnesskit subharness log --department ${cfg.department}\` (or MCP tool \`harness_log_outcome\`).
+${writeBackLine}
 `;
 }
 
@@ -185,6 +248,36 @@ export function buildNativeAgentMd(cfg) {
     : cfg.permissions?.readOnlyOnCode
       ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']
       : ['NotebookEdit'];
+
+  const humanGate = resolveHumanGate(cfg.humanGate);
+  const isStrictReadOnly =
+    (!tools.includes('Write') && !tools.includes('Edit') && !tools.includes('Bash')) ||
+    (disallowedTools.includes('Write') && disallowedTools.includes('Bash'));
+  const lacksBash = !tools.includes('Bash') || disallowedTools.includes('Bash');
+  const requiresCoordinatorHandoff = isStrictReadOnly || lacksBash;
+
+  const writeBackSection = requiresCoordinatorHandoff
+    ? `## Coordinator Persistence Handoff
+This sub-agent does not execute Bash CLI commands directly. Return a structured \`HANDOFF_WRITE_REQUEST\` JSON object in your final report so the Coordinator validates and appends it to \`${cfg.memoryFile}\`:
+
+\`\`\`json
+{
+  "type": "HANDOFF_WRITE_REQUEST",
+  "department": "${cfg.department}",
+  "agentId": "${cfg.department}",
+  "memoryEntry": {
+    "task": "<short task title>",
+    "outcome": "pass",
+    "metricDelta": "<quantified delta>",
+    "lesson": "<key takeaway>",
+    "nextRule": "<guardrail for future runs>"
+  }
+}
+\`\`\`
+`
+    : `## Mandatory Write-Back
+When finished, append a structured outcome entry to \`${cfg.memoryFile}\` via \`harnesskit subharness log --department ${cfg.department} --task "<task>" --outcome <pass|fail|blocked> --agent-id ${cfg.department}\` and return a concise verified summary to the coordinator.
+`;
 
   return `---
 name: ${cfg.department}
@@ -205,10 +298,9 @@ You are the isolated **${cfg.department}** sub-agent. Before starting work:
 - **Denied Paths:** ${cfg.permissions.deniedPaths.map((p) => `\`${p}\``).join(', ')}
 - **Read-Only on Prod Code:** \`${cfg.permissions.readOnlyOnCode}\`
 - **Human Approval Gates:** ${cfg.approvalGates.map((g) => `\`${g}\``).join(', ')}
+- **Non-Delegable Human Gate (${humanGate.owner}):** ${humanGate.nonDelegable.map((g) => `\`${g}\``).join(', ')} — NEVER execute these actions; escalate to the human operator.
 ${cfg.verificationCommand ? `- **Verification Command:** Run \`${cfg.verificationCommand}\` before reporting completion.\n` : ''}
-## Mandatory Write-Back
-When finished, append a structured outcome entry to \`${cfg.memoryFile}\` via \`harnesskit subharness log --department ${cfg.department} --task "<task>" --outcome <pass|fail|blocked> --agent-id ${cfg.department}\` and return a concise verified summary to the coordinator.
-`;
+${writeBackSection}`;
 }
 
 export function buildCoordinatorContractMd(departmentsMeta) {
@@ -218,15 +310,63 @@ export function buildCoordinatorContractMd(departmentsMeta) {
 
   return `# Coordinator Routing Contract
 
-> < 1 KB router: delegate specialist work to native sub-agents instead of running inline.
+> < 1 KB router: delegate specialist work to native sub-agents; escalate Human Gate items.
 
 | Dept | Trigger | Agent |
 | :--- | :--- | :--- |
 ${rows}
 
 ## Rules
-1. Route specialist work to \`.claude/agents/<dept>.md\` instead of editing specialist paths inline.
-2. Require every delegated task to log a real outcome (\`task !== "subharness-init"\`) in \`.harness/subharnesses/<dept>/memory.jsonl\`.
+1. Delegate via \`.claude/agents/<dept>.md\`; never edit specialist paths inline.
+2. Log real outcomes (\`task !== "subharness-init"\`) to \`memory.jsonl\`; persist \`HANDOFF_WRITE_REQUEST\` for read-only agents.
+3. Escalate \`humanGate\` (spend \`> $0\`, legal/KYB, secrets); route proposals via \`ceo\`.
+`;
+}
+
+export function buildProposalTemplateMd() {
+  return `# Board Proposal: <Short Decision Title>
+
+> 1-page proactive executive proposal drafted by the \`ceo\` sub-harness for the Human Operator / Board Chair.
+
+## 1. Executive Verdict
+- **Recommendation:** <Approve Option A | Defer | Kill>
+- **Urgency & Horizon:** <Immediate | 7-day | 30-day>
+- **Status:** \`PROPOSED\` (awaiting Human Gate decision)
+
+## 2. Primary Cross-Department Bottleneck
+- **Observed Bottleneck:** <Evidence-backed constraint slowing delivery, distribution, or reliability>
+- **Idle-Department Capacity:** <Which sub-harnesses have <= 1 executed task and can execute $0 work immediately>
+
+## 3. Cross-Department Sign-Offs
+| Department | Verdict | Key Constraint / Sign-Off Note |
+| :--- | :--- | :--- |
+| \`product\` | Pending | Scope, cold-start UX, and acceptance criteria |
+| \`finance\` | Pending | Unit economics, burn ceiling, and zero-spend vs. paid ask |
+| \`engineering\` | Pending | Technical feasibility, blast radius, and verification gate |
+| \`marketing\` | Pending | Distribution channel, listing hygiene, and launch readiness |
+| \`compliance\` | Pending | Privacy, security, OSS license, and zero-egress sign-off |
+
+## 4. $0 Sprint Scope vs. Human-Gate Ask
+- **Delegable $0 Sprint Work:** <Exact artifacts agents can execute immediately with zero spend>
+- **Non-Delegable Human Gate Ask:** <Explicitly list any spend > $0, legal/tax/KYB filing, secret/auth gate, or irreversible public commitment — or state "None ($0)">
+
+## 5. 14-Day & 30-Day Kill Criteria
+- **14-Day Checkpoint:** <Concrete leading metric required to continue>
+- **30-Day Kill Trigger:** <Objective threshold that pauses or pivots the initiative>
+
+## 6. Three Decision Options
+1. **Option A (Recommended):** <High-leverage default path>
+2. **Option B (Lean / $0 Only):** <Minimum viable zero-spend alternative>
+3. **Option C (Defer / Kill):** <Hold current baseline and reallocate capacity>
+
+---
+
+## Change Decision Record (CDR)
+- **CDR ID:** \`CDR-YYYY-NNN\`
+- **Decision:** \`PENDING | APPROVED | REVISED | REJECTED\`
+- **Decided By:** Human Operator / Board Chair
+- **Reversibility:** \`Reversible | One-Way Door\`
+- **Next Review Date:** \`YYYY-MM-DD\`
 `;
 }
 
@@ -234,15 +374,25 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
   const root = path.resolve(repoDir || process.cwd());
   const dryRun = Boolean(options.dryRun);
   const force = Boolean(options.force);
+  const presetKey = options.preset ? String(options.preset).trim().toLowerCase() : null;
+  if (presetKey && !Object.prototype.hasOwnProperty.call(SUBHARNESS_PRESETS, presetKey)) {
+    throw new Error(
+      `Invalid preset "${options.preset}". Must be one of: ${Object.keys(SUBHARNESS_PRESETS).join(', ')}`
+    );
+  }
+
   const rawDepts = Array.isArray(options.departments) && options.departments.length > 0
     ? options.departments
-    : DEFAULT_DEPARTMENTS;
+    : presetKey
+      ? SUBHARNESS_PRESETS[presetKey]
+      : DEFAULT_DEPARTMENTS;
 
   const departments = [...new Set(rawDepts.map(normalizeDeptName).filter(Boolean))];
   if (departments.length === 0) {
     throw new Error('At least one valid department name is required.');
   }
 
+  const humanGate = resolveHumanGate(options.humanGate);
   const stack = detectRepoStack(root);
   const written = [];
   const skipped = [];
@@ -263,7 +413,7 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
   const indexEntries = [];
 
   for (const dept of departments) {
-    const cfg = buildDepartmentConfig(dept, stack);
+    const cfg = buildDepartmentConfig(dept, stack, { humanGate });
     const contextMd = buildDepartmentContextMd(cfg);
     const agentMd = buildNativeAgentMd(cfg);
     const base = `.harness/subharnesses/${dept}`;
@@ -298,15 +448,21 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
     });
   }
 
+  if (departments.includes('ceo')) {
+    writeFile('docs/executive/PROPOSAL_TEMPLATE.md', buildProposalTemplateMd());
+  }
+
   writeFile('.harness/coordinator-contract.md', buildCoordinatorContractMd(indexEntries));
 
   writeFile(
     '.harness/subharnesses/index.json',
     JSON.stringify(
       {
-        schemaVersion: '1.2.0',
-        generatedBy: 'harnesskit@1.2.0',
+        schemaVersion: '1.3.0',
+        generatedBy: 'harnesskit@1.2.2',
+        preset: presetKey || (departments.includes('ceo') ? 'c-suite' : 'default'),
         coordinatorContractPath: '.harness/coordinator-contract.md',
+        humanGate,
         departments: indexEntries.map(({ routeTrigger: _rt, ...rest }) => rest),
       },
       null,
@@ -317,6 +473,8 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
   return {
     repoDir: root,
     dryRun,
+    preset: presetKey || (departments.includes('ceo') ? 'c-suite' : 'default'),
+    humanGate,
     departments,
     written,
     skipped,
@@ -327,7 +485,7 @@ export function recordDepartmentOutcome(repoDir, entry) {
   const root = path.resolve(repoDir || process.cwd());
   const dept = normalizeDeptName(entry?.department);
   if (!dept) {
-    throw new Error('department is required (e.g. engineering, product, marketing, finance, compliance).');
+    throw new Error('department is required (e.g. ceo, engineering, product, marketing, finance, compliance).');
   }
   const outcome = String(entry?.outcome || '').trim().toLowerCase();
   if (!VALID_OUTCOMES.includes(outcome)) {
@@ -399,6 +557,9 @@ export function validateSubharnesses(repoDir) {
       checks: {
         L7_NATIVE_AGENTS_PRESENT: { passed: false, missingAgents: [] },
         L7_RUNTIME_DELEGATION_EVIDENCE: { passed: false, paperOnlyDepartments: [], totalExecutedTasks: 0 },
+        L7_HUMAN_GATE_DEFINED: { passed: false, owner: null, nonDelegableCount: 0 },
+        L7_READONLY_HANDOFF_SAFE: { passed: true, checkedDepartments: [], deadlockedDepartments: [] },
+        L7_IDLE_DEPARTMENT_WARNING: { passed: true, idleDepartments: [], maxSiblingExecutedTasks: 0 },
       },
       errors: ['Missing .harness/subharnesses/ directory. Run `harnesskit subharness init` to scaffold.'],
       warnings: [],
@@ -415,8 +576,23 @@ export function validateSubharnesses(repoDir) {
     errors.push('No department sub-harness folders found inside .harness/subharnesses/.');
   }
 
+  let humanGateConfig = null;
+  const indexPath = path.join(baseDir, 'index.json');
+  if (fs.existsSync(indexPath)) {
+    try {
+      const idx = JSON.parse(fs.readFileSync(indexPath, 'utf8'));
+      if (Array.isArray(idx?.humanGate?.nonDelegable) && idx.humanGate.nonDelegable.length > 0) {
+        humanGateConfig = idx.humanGate;
+      }
+    } catch {
+      // Malformed index.json ignored for humanGate fallback
+    }
+  }
+
   const missingAgents = [];
   const paperOnlyDepartments = [];
+  const checkedReadOnlyDepts = [];
+  const deadlockedDepartments = [];
   let totalExecutedTasks = 0;
 
   for (const dept of dirs) {
@@ -454,7 +630,13 @@ export function validateSubharnesses(repoDir) {
         const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
         const deniedPaths = cfg?.permissions?.deniedPaths || [];
         const allowedPaths = cfg?.permissions?.allowedPaths || [];
+        const tools = Array.isArray(cfg?.permissions?.tools) ? cfg.permissions.tools : [];
+        const disallowedTools = Array.isArray(cfg?.permissions?.disallowedTools) ? cfg.permissions.disallowedTools : [];
         deptReport.readOnlyOnCode = Boolean(cfg?.permissions?.readOnlyOnCode);
+
+        if (!humanGateConfig && Array.isArray(cfg?.humanGate?.nonDelegable) && cfg.humanGate.nonDelegable.length > 0) {
+          humanGateConfig = cfg.humanGate;
+        }
 
         if (!deniedPaths.some((p) => p.includes('.env'))) {
           deptReport.valid = false;
@@ -468,6 +650,22 @@ export function validateSubharnesses(repoDir) {
         }
         if (!Array.isArray(cfg.approvalGates) || cfg.approvalGates.length === 0) {
           warnings.push(`${dept}: no approvalGates defined in config.json`);
+        }
+
+        const isStrictReadOnly =
+          (disallowedTools.includes('Write') && disallowedTools.includes('Bash')) ||
+          (tools.length > 0 && !tools.includes('Write') && !tools.includes('Edit') && !tools.includes('Bash'));
+        if (isStrictReadOnly && deptReport.hasNativeAgent) {
+          checkedReadOnlyDepts.push(dept);
+          const agentContent = fs.readFileSync(agentPath, 'utf8');
+          const hasHandoff = agentContent.includes('HANDOFF_WRITE_REQUEST');
+          const instructsBashCli = /harnesskit\s+subharness\s+log/.test(agentContent);
+          if (!hasHandoff || instructsBashCli) {
+            deadlockedDepartments.push(dept);
+            warnings.push(
+              `${dept}: Read-only persistence deadlock in .claude/agents/${dept}.md (must use HANDOFF_WRITE_REQUEST instead of Bash CLI write-back)`
+            );
+          }
         }
       } catch (err) {
         deptReport.valid = false;
@@ -527,6 +725,22 @@ export function validateSubharnesses(repoDir) {
     departments.push(deptReport);
   }
 
+  const humanGateDefined = Boolean(humanGateConfig && humanGateConfig.nonDelegable.length > 0);
+  if (!humanGateDefined && dirs.length > 0) {
+    warnings.push('L7_HUMAN_GATE_DEFINED: No explicit humanGate.nonDelegable boundary declared in .harness/subharnesses/index.json or config.json.');
+  }
+
+  const maxSiblingExecutedTasks = departments.reduce((max, d) => Math.max(max, d.executedTasks), 0);
+  const idleDepartments =
+    maxSiblingExecutedTasks >= 3
+      ? departments.filter((d) => d.executedTasks <= 1).map((d) => d.department)
+      : [];
+  if (idleDepartments.length > 0) {
+    warnings.push(
+      `L7_IDLE_DEPARTMENT_WARNING: Idle department(s) [${idleDepartments.join(', ')}] have <= 1 executed task while sibling departments have ${maxSiblingExecutedTasks} executed tasks.`
+    );
+  }
+
   const validCount = departments.filter((d) => d.valid).length;
   const baseScore = dirs.length > 0 ? Math.round((validCount / dirs.length) * 100) : 0;
   const penalty = Math.min(20, warnings.length * 5);
@@ -548,8 +762,24 @@ export function validateSubharnesses(repoDir) {
         paperOnlyDepartments,
         totalExecutedTasks,
       },
+      L7_HUMAN_GATE_DEFINED: {
+        passed: humanGateDefined,
+        owner: humanGateConfig?.owner || null,
+        nonDelegableCount: humanGateConfig?.nonDelegable?.length || 0,
+      },
+      L7_READONLY_HANDOFF_SAFE: {
+        passed: deadlockedDepartments.length === 0,
+        checkedDepartments: checkedReadOnlyDepts,
+        deadlockedDepartments,
+      },
+      L7_IDLE_DEPARTMENT_WARNING: {
+        passed: idleDepartments.length === 0,
+        idleDepartments,
+        maxSiblingExecutedTasks,
+      },
     },
     errors,
     warnings,
   };
 }
+

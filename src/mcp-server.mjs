@@ -17,7 +17,9 @@ import {
 import { validateGraphFile } from './graph.mjs';
 import { FAILURE_LAYERS, logFailureAttribution, recordLoopIteration } from './convergence.mjs';
 import {
+  CSUITE_DEPARTMENTS,
   DEFAULT_DEPARTMENTS,
+  SUBHARNESS_PRESETS,
   VALID_OUTCOMES,
   recordDepartmentOutcome,
   scaffoldSubharnesses,
@@ -26,7 +28,7 @@ import {
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '1.2.0',
+  version: '1.2.2',
 };
 
 export const TOOLS = [
@@ -96,7 +98,12 @@ export const TOOLS = [
         departments: {
           type: 'array',
           items: { type: 'string' },
-          description: `Optional department list for org tier (default: ${DEFAULT_DEPARTMENTS.join(', ')}).`,
+          description: `Optional department list for org tier (default: ${DEFAULT_DEPARTMENTS.join(', ')}; c-suite preset: ${CSUITE_DEPARTMENTS.join(', ')}).`,
+        },
+        preset: {
+          type: 'string',
+          enum: Object.keys(SUBHARNESS_PRESETS),
+          description: 'Optional sub-harness preset for org tier ("default" = 5 operational departments, "c-suite" = 6 departments adding ceo + PROPOSAL_TEMPLATE.md).',
         },
         dryRun: {
           type: 'boolean',
@@ -187,15 +194,20 @@ export const TOOLS = [
   {
     name: 'harness_scaffold_subharnesses',
     description:
-      'Scaffolds isolated multi-department sub-harnesses (engineering, product, marketing, finance, compliance) under .harness/subharnesses/<dept>/ with scoped permission contracts, <2 KB ICM CONTEXT.md routers, native .claude/agents/<dept>.md definitions, <1 KB .harness/coordinator-contract.md, approval gates, and memory.jsonl logs.',
+      'Scaffolds isolated multi-department sub-harnesses (default 5-dept or --preset c-suite with ceo) under .harness/subharnesses/<dept>/ with explicit humanGate boundaries, <2 KB ICM CONTEXT.md routers, native .claude/agents/<dept>.md definitions, HANDOFF_WRITE_REQUEST persistence for read-only agents, <1 KB coordinator contract, and memory.jsonl logs.',
     inputSchema: {
       type: 'object',
       properties: {
         repoDir: { type: 'string', description: 'Target repository root (defaults to cwd).' },
+        preset: {
+          type: 'string',
+          enum: Object.keys(SUBHARNESS_PRESETS),
+          description: 'Optional preset: "default" (5 operational departments) or "c-suite" (6 departments adding ceo + PROPOSAL_TEMPLATE.md).',
+        },
         departments: {
           type: 'array',
           items: { type: 'string' },
-          description: `List of department names (default: ${DEFAULT_DEPARTMENTS.join(', ')}).`,
+          description: `List of department names (default: ${DEFAULT_DEPARTMENTS.join(', ')}; c-suite: ${CSUITE_DEPARTMENTS.join(', ')}).`,
         },
         dryRun: { type: 'boolean', description: 'Preview files without writing to disk.' },
         force: { type: 'boolean', description: 'Overwrite existing sub-harness files.' },
@@ -261,6 +273,7 @@ export function handleToolCall(name, args = {}) {
       const res = upgradeRepo(args.repoDir || cwd, {
         tier: args.tier,
         departments: args.departments,
+        preset: args.preset,
         dryRun: Boolean(args.dryRun),
         force: Boolean(args.force),
       });
@@ -300,6 +313,7 @@ export function handleToolCall(name, args = {}) {
     }
     case 'harness_scaffold_subharnesses': {
       const res = scaffoldSubharnesses(args.repoDir || cwd, {
+        preset: args.preset,
         departments: args.departments,
         dryRun: Boolean(args.dryRun),
         force: Boolean(args.force),

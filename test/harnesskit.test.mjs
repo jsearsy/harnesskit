@@ -17,7 +17,13 @@ import { validateGraph, validateGraphFile } from '../src/graph.mjs';
 import { logFailureAttribution, recordLoopIteration } from '../src/convergence.mjs';
 import {
   COORDINATOR_MAX_BYTES,
+  CSUITE_DEPARTMENTS,
   DEFAULT_DEPARTMENTS,
+  HUMAN_GATE_DEFAULTS,
+  ICM_MAX_CONTEXT_BYTES,
+  buildDepartmentConfig,
+  buildDepartmentContextMd,
+  buildNativeAgentMd,
   recordDepartmentOutcome,
   scaffoldSubharnesses,
   validateSubharnesses,
@@ -270,12 +276,12 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   const skill = fs.readFileSync(path.join(ROOT, 'skills/harness-loop-graph-architect/SKILL.md'), 'utf8');
 
   assert.equal(plugin.name, 'harnesskit');
-  assert.equal(plugin.version, '1.2.0');
+  assert.equal(plugin.version, '1.2.2');
   assert.equal(market.plugins[0].name, 'harnesskit');
-  assert.equal(market.plugins[0].version, '1.2.0');
+  assert.equal(market.plugins[0].version, '1.2.2');
   assert.equal(dirPlugin.name, 'repo-harness-architect');
   assert.equal(dirPlugin.displayName, 'Repo Harness & Loop-Graph Architect');
-  assert.equal(dirPlugin.version, '1.2.1');
+  assert.equal(dirPlugin.version, '1.2.2');
   assert.deepEqual(Object.keys(dirPlugin).sort(), [
     'author',
     'description',
@@ -293,7 +299,7 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   assert.match(skill, /^---\nname:\s*harness-loop-graph-architect\ndescription:/);
 });
 
-test('stdio MCP server v1.2.0 exposes 10 tools including harness_quickstart_repo and harness_upgrade_tier', async () => {
+test('stdio MCP server v1.2.2 exposes 10 tools including harness_quickstart_repo and harness_upgrade_tier', async () => {
   const dir = makeTempRepo();
   try {
     const child = spawn('node', [path.join(ROOT, 'bin/harnesskit.mjs'), 'mcp'], {
@@ -339,7 +345,7 @@ test('stdio MCP server v1.2.0 exposes 10 tools including harness_quickstart_repo
 
     assert.equal(responses.length, 4);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[0].result.serverInfo.version, '1.2.0');
+    assert.equal(responses[0].result.serverInfo.version, '1.2.2');
     assert.equal(responses[1].result.tools.length, 10);
     const toolNames = responses[1].result.tools.map((t) => t.name);
     assert.ok(toolNames.includes('harness_quickstart_repo'));
@@ -484,3 +490,147 @@ test('v1.1 detectRepoStack recognizes polyglot monorepo verify_all.sh scripts', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v1.2.2 ceo template, --preset c-suite, explicit humanGate, PROPOSAL_TEMPLATE.md, and <=1KB coordinator byte budget', () => {
+  const dir = makeTempRepo();
+  const bin = path.join(ROOT, 'bin/harnesskit.mjs');
+  try {
+    // Backwards-compatible default without --preset still yields 5 operational departments
+    const dirDefault = makeTempRepo();
+    try {
+      const defRes = scaffoldSubharnesses(dirDefault);
+      assert.deepEqual(defRes.departments, DEFAULT_DEPARTMENTS);
+      assert.equal(defRes.preset, 'default');
+      assert.equal(fs.existsSync(path.join(dirDefault, 'docs/executive/PROPOSAL_TEMPLATE.md')), false);
+    } finally {
+      fs.rmSync(dirDefault, { recursive: true, force: true });
+    }
+
+    // CLI --preset c-suite scaffolds all 6 C-Suite departments + PROPOSAL_TEMPLATE.md + humanGate
+    const cliOut = execFileSync('node', [bin, 'subharness', 'init', dir, '--preset', 'c-suite'], {
+      encoding: 'utf8',
+    });
+    const cliRes = JSON.parse(cliOut);
+    assert.equal(cliRes.preset, 'c-suite');
+    assert.deepEqual(cliRes.departments, CSUITE_DEPARTMENTS);
+    assert.equal(cliRes.departments.length, 6);
+
+    // Verify ceo config, humanGate, and Tier-1 hygiene
+    const ceoCfg = JSON.parse(
+      fs.readFileSync(path.join(dir, '.harness/subharnesses/ceo/config.json'), 'utf8')
+    );
+    assert.equal(ceoCfg.schemaVersion, '1.3.0');
+    assert.equal(ceoCfg.permissions.readOnlyOnCode, true);
+    assert.deepEqual(ceoCfg.permissions.allowedPaths, ['docs/executive/**', '.harness/subharnesses/ceo/**']);
+    assert.ok(ceoCfg.permissions.deniedPaths.includes('src/**'));
+    assert.ok(ceoCfg.permissions.deniedPaths.includes('.env*'));
+    assert.ok(ceoCfg.permissions.disallowedTools.includes('Bash'));
+    assert.deepEqual(ceoCfg.humanGate, HUMAN_GATE_DEFAULTS);
+
+    // Verify index.json has top-level humanGate
+    const indexJson = JSON.parse(
+      fs.readFileSync(path.join(dir, '.harness/subharnesses/index.json'), 'utf8')
+    );
+    assert.equal(indexJson.preset, 'c-suite');
+    assert.deepEqual(indexJson.humanGate, HUMAN_GATE_DEFAULTS);
+
+    // Byte budgets: coordinator-contract.md <= 1,024 B even with all 6 C-Suite depts, ceo CONTEXT.md <= 2,048 B
+    const contractText = fs.readFileSync(path.join(dir, '.harness/coordinator-contract.md'), 'utf8');
+    const contractBytes = Buffer.byteLength(contractText, 'utf8');
+    assert.ok(
+      contractBytes <= COORDINATOR_MAX_BYTES,
+      `6-dept coordinator-contract.md is ${contractBytes} bytes (> ${COORDINATOR_MAX_BYTES})`
+    );
+    assert.match(contractText, /`ceo`/);
+    assert.match(contractText, /HANDOFF_WRITE_REQUEST/);
+    assert.match(contractText, /humanGate/);
+
+    const ceoCtxBytes = Buffer.byteLength(buildDepartmentContextMd(ceoCfg), 'utf8');
+    assert.ok(
+      ceoCtxBytes <= ICM_MAX_CONTEXT_BYTES,
+      `ceo CONTEXT.md is ${ceoCtxBytes} bytes (> ${ICM_MAX_CONTEXT_BYTES})`
+    );
+
+    // PROPOSAL_TEMPLATE.md exists, has 6 sections + CDR, and zero Tier-2/Tier-3 leakage
+    const proposalMd = fs.readFileSync(path.join(dir, 'docs/executive/PROPOSAL_TEMPLATE.md'), 'utf8');
+    assert.match(proposalMd, /## 1\. Executive Verdict/);
+    assert.match(proposalMd, /## 6\. Three Decision Options/);
+    assert.match(proposalMd, /Change Decision Record \(CDR\)/);
+    assert.doesNotMatch(proposalMd, /hypnotic|jason|jsearsy|P27-/i);
+    assert.doesNotMatch(JSON.stringify(ceoCfg), /hypnotic|jason|jsearsy|P27-/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.2.2 HANDOFF_WRITE_REQUEST fixes read-only persistence deadlock for compliance & finance and detects idle departments', () => {
+  const dir = makeTempRepo();
+  try {
+    scaffoldSubharnesses(dir, { preset: 'c-suite' });
+
+    // Read-only / no-Bash agents (compliance, finance, ceo) MUST use HANDOFF_WRITE_REQUEST and NOT Bash CLI write-back
+    for (const dept of ['compliance', 'finance', 'ceo']) {
+      const agentMd = fs.readFileSync(path.join(dir, `.claude/agents/${dept}.md`), 'utf8');
+      assert.match(agentMd, /HANDOFF_WRITE_REQUEST/, `${dept}.md must document HANDOFF_WRITE_REQUEST`);
+      assert.doesNotMatch(
+        agentMd,
+        /harnesskit\s+subharness\s+log/,
+        `${dept}.md must NOT instruct Bash CLI write-back`
+      );
+      assert.match(agentMd, /Non-Delegable Human Gate/);
+    }
+
+    // Engineering (which allows Bash) keeps direct CLI write-back
+    const engMd = fs.readFileSync(path.join(dir, '.claude/agents/engineering.md'), 'utf8');
+    assert.match(engMd, /harnesskit subharness log --department engineering/);
+    assert.match(engMd, /Non-Delegable Human Gate/);
+
+    // Also verify pure buildNativeAgentMd directly for strict read-only compliance config
+    const compCfg = buildDepartmentConfig('compliance', { testCommand: 'npm test' });
+    const pureCompMd = buildNativeAgentMd(compCfg);
+    assert.match(pureCompMd, /HANDOFF_WRITE_REQUEST/);
+    assert.doesNotMatch(pureCompMd, /harnesskit subharness log/);
+
+    // Log 1 real outcome for every C-Suite dept -> 100/100, L7_HUMAN_GATE_DEFINED & L7_READONLY_HANDOFF_SAFE pass
+    for (const dept of CSUITE_DEPARTMENTS) {
+      recordDepartmentOutcome(dir, {
+        department: dept,
+        task: `Completed ${dept} sprint`,
+        outcome: 'pass',
+        agentId: dept,
+        delegatedBy: 'coordinator',
+      });
+    }
+    const cleanVal = validateSubharnesses(dir);
+    assert.equal(cleanVal.valid, true);
+    assert.equal(cleanVal.score, 100);
+    assert.equal(cleanVal.warnings.length, 0);
+    assert.equal(cleanVal.checks.L7_HUMAN_GATE_DEFINED.passed, true);
+    assert.equal(cleanVal.checks.L7_HUMAN_GATE_DEFINED.nonDelegableCount, HUMAN_GATE_DEFAULTS.nonDelegable.length);
+    assert.equal(cleanVal.checks.L7_READONLY_HANDOFF_SAFE.passed, true);
+    assert.deepEqual(cleanVal.checks.L7_READONLY_HANDOFF_SAFE.checkedDepartments, ['compliance']);
+    assert.equal(cleanVal.checks.L7_IDLE_DEPARTMENT_WARNING.passed, true);
+
+    // Add 2 more engineering outcomes (total 3) -> sibling depts with <= 1 trigger L7_IDLE_DEPARTMENT_WARNING
+    recordDepartmentOutcome(dir, { department: 'engineering', task: 'Ship feature 2', outcome: 'pass' });
+    recordDepartmentOutcome(dir, { department: 'engineering', task: 'Ship feature 3', outcome: 'pass' });
+    const idleVal = validateSubharnesses(dir);
+    assert.equal(idleVal.valid, true);
+    assert.equal(idleVal.checks.L7_IDLE_DEPARTMENT_WARNING.passed, false);
+    assert.equal(idleVal.checks.L7_IDLE_DEPARTMENT_WARNING.maxSiblingExecutedTasks, 3);
+    assert.ok(idleVal.checks.L7_IDLE_DEPARTMENT_WARNING.idleDepartments.includes('ceo'));
+    assert.ok(idleVal.checks.L7_IDLE_DEPARTMENT_WARNING.idleDepartments.includes('compliance'));
+
+    // Regress compliance.md to broken Bash CLI write-back -> L7_READONLY_HANDOFF_SAFE must catch deadlock
+    fs.writeFileSync(
+      path.join(dir, '.claude/agents/compliance.md'),
+      '---\nname: compliance\ntools: Read, Grep, Glob\ndisallowedTools: Edit, Write, Bash\n---\nRun harnesskit subharness log --department compliance\n'
+    );
+    const deadlockedVal = validateSubharnesses(dir);
+    assert.equal(deadlockedVal.checks.L7_READONLY_HANDOFF_SAFE.passed, false);
+    assert.deepEqual(deadlockedVal.checks.L7_READONLY_HANDOFF_SAFE.deadlockedDepartments, ['compliance']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

@@ -39,21 +39,21 @@ function hasFlag(name) {
 }
 
 function printHelp() {
-  console.log(`HarnessKit v1.2.0 — Repo Agent Harness, Loop, DAG Graph & Sub-Harness Toolkit
+  console.log(`HarnessKit v1.2.2 — Repo Agent Harness, Loop, DAG Graph & Sub-Harness Toolkit
 Published by Hypnotic Assembly LLC
 
 Usage:
   harnesskit quickstart [dir] [--dry-run] [--force] [--json]
                                                 Day-1 60-second L4 Starter Pack (deny walls, Stop hook, verify loop, progress ledger)
-  harnesskit upgrade [dir] --tier <starter|team|org> [--departments=...] [--dry-run] [--force] [--json]
+  harnesskit upgrade [dir] --tier <starter|team|org> [--preset default|c-suite] [--departments=...] [--dry-run] [--force] [--json]
                                                 Promote L4 Starter -> L6 Team (DAG + Builder/Reviewer) -> L7 Org (Sub-Harnesses)
   harnesskit audit [dir] [--summary] [--json]   Score repo maturity (Level 0-7), detect rule traps & delegation gaps
   harnesskit init [dir] [--tier <starter|team|org>] [--dry-run] [--force] [--json]
                                                 Scaffold HarnessKit files (use --tier starter for 60s Day-1 quickstart)
   harnesskit graph [path] [--json]              Validate .harness/graph.json, show parallel waves & Mermaid diagram
-  harnesskit subharness init [dir] [--departments=engineering,product,marketing,finance,compliance] [--dry-run] [--force]
-                                                Scaffold isolated department sub-harnesses + native .claude/agents/<dept>.md + coordinator contract
-  harnesskit subharness validate [dir] [--json] Audit sub-harness isolation, native agents, delegation evidence & ICM ceilings
+  harnesskit subharness init [dir] [--preset default|c-suite] [--departments=...] [--dry-run] [--force]
+                                                Scaffold isolated department sub-harnesses + native .claude/agents/<dept>.md + humanGate + coordinator contract
+  harnesskit subharness validate [dir] [--json] Audit sub-harness isolation, native agents, humanGate, read-only handoff & delegation evidence
   harnesskit subharness log [dir] --department <d> --task <t> --outcome <pass|fail|blocked> [--lesson <l>] [--metric <m>] [--agent-id <id>] [--delegated-by <who>]
                                                 Write a task outcome back to department memory for continuous learning
   harnesskit log-failure --layer <l> --symptom <s> [--root-cause <r>] [--fix <f>] [--dir <d>]
@@ -85,12 +85,14 @@ try {
     const dir = args[1] && !args[1].startsWith('-') ? args[1] : process.cwd();
     const tier = flagValue('--tier') || 'team';
     const deptFlag = flagValue('--departments');
+    const preset = flagValue('--preset') || undefined;
     const departments = deptFlag
       ? deptFlag.split(',').map((s) => s.trim()).filter(Boolean)
       : undefined;
     const res = upgradeRepo(dir, {
       tier,
       departments,
+      preset,
       dryRun: hasFlag('--dry-run'),
       force: hasFlag('--force'),
     });
@@ -146,10 +148,12 @@ try {
     const dir = args[2] && !args[2].startsWith('-') ? args[2] : flagValue('--dir') || process.cwd();
     if (sub === 'init') {
       const deptFlag = flagValue('--departments');
+      const preset = flagValue('--preset') || undefined;
       const departments = deptFlag
         ? deptFlag.split(',').map((s) => s.trim()).filter(Boolean)
-        : DEFAULT_DEPARTMENTS;
+        : undefined;
       const res = scaffoldSubharnesses(dir, {
+        preset,
         departments,
         dryRun: hasFlag('--dry-run'),
         force: hasFlag('--force'),

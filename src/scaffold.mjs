@@ -479,7 +479,7 @@ export function formatQuickstartSummary(res) {
   return lines.join('\n') + '\n';
 }
 
-export function upgradeRepo(repoDir, { tier = 'team', departments, dryRun = false, force = false } = {}) {
+export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRun = false, force = false } = {}) {
   const normalizedTier = String(tier || '').trim().toLowerCase();
   if (!VALID_TIERS.includes(normalizedTier)) {
     throw new Error(`Invalid tier "${tier}". Must be one of: ${VALID_TIERS.join(', ')}`);
@@ -526,7 +526,8 @@ export function upgradeRepo(repoDir, { tier = 'team', departments, dryRun = fals
     skipped.push(...orgBase.skipped);
 
     const subRes = scaffoldSubharnesses(absDir, {
-      departments: departments && departments.length > 0 ? departments : DEFAULT_DEPARTMENTS,
+      departments: departments && departments.length > 0 ? departments : undefined,
+      preset,
       dryRun,
       force,
     });
