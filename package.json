@@ -1,9 +1,9 @@
 {
   "name": "harnesskit",
-  "version": "1.3.1",
+  "version": "2.0.0",
   "mcpName": "io.github.jsearsy/harnesskit",
   "type": "module",
-  "description": "HarnessKit Core v1.3.1 — Zero-dependency MIT OSS deterministic kernel for strict CI verification loops, acyclic & gate-enforced DAG graphs, honest Configured-vs-Verified audits, allowlist-only HUD snapshots, and read-only-default local MCP.",
+  "description": "HarnessKit v2.0.0 - Zero-dependency MIT OSS CLI, zero-copy Stop-hook verifier, and read-only-default local MCP server for deterministic repo guardrails, circuit-broken test loops, and acyclic gate-enforced DAG graphs.",
   "bin": {
     "harnesskit": "./bin/harnesskit.mjs"
   },

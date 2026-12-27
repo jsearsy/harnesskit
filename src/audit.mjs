@@ -1,13 +1,11 @@
 /**
- * HarnessKit v1.2 — Level 0-7 Repo Harness, Loop, Graph & Sub-Harness Maturity Auditor.
+ * HarnessKit v2.0.0 - Repo Harness, Verification Loop & DAG Graph Auditor.
  *
- * Evaluates any repository against Anthropic's 2025-2026 Harness Engineering,
- * Loop Engineering, and Graph Engineering best practices:
- *   - Detects non-deterministic hard rules trapped in CLAUDE.md / AGENTS.md
- *   - Verifies deterministic PreToolUse / Stop hooks and deny walls
- *   - Enforces Tier-1 hygiene (L2_NO_PERSONAL_LEAK for .harness/operator.local.json)
- *   - Checks session handoff files, convergence circuit-breakers, budget caps, DAG task graphs
- *   - Checks Level 7 failure-layer attribution, native .claude/agents/<dept>.md, and runtime delegation evidence
+ * Evaluates any repository for enforced vs. missing engineering guardrails:
+ *   - Detects non-deterministic hard rules trapped in CLAUDE.md / AGENTS.md / nested context files
+ *   - Verifies deterministic Stop hooks, anti-tamper deny walls, and non-noop .harness/verify.cmd
+ *   - Validates DAG task graph acyclicity and strict Work -> Evaluator -> Gate ordering
+ *   - Provides active local guard proofs via proveRepo() (Config Rule-Matcher Proof + subfolder hook + fail-closed strict check)
  */
 
 import fs from 'node:fs';
@@ -25,12 +23,14 @@ export const DEFAULT_DENY_RULES = [
   'Read(.env.*)',
   'Edit(.env)',
   'Edit(.env.*)',
-  'Write(.env)',
-  'Write(.env.*)',
   'Read(**/*.pem)',
   'Read(**/*.key)',
+  'Edit(.harness/verify.cmd)',
+  'Edit(.harness/verify-loop.mjs)',
+  'Edit(.claude/settings.json)',
   'Bash(rm -rf *)',
   'Bash(rm -fr *)',
+  'Bash(rm -r -f *)',
   'Bash(git push --force)',
   'Bash(git push * --force)',
   'Bash(git push --force *)',
@@ -39,8 +39,12 @@ export const DEFAULT_DENY_RULES = [
   'Bash(git push * -f)',
   'Bash(git push -f *)',
   'Bash(git push * -f *)',
+  'Bash(git -C * push * --force*)',
+  'Bash(git -C * push --force*)',
+  'Bash(git push * +*)',
   'Bash(git reset --hard*)',
   'Bash(git clean -fd*)',
+  'Bash(git clean -xdf*)',
 ];
 
 function globPatternToRegex(pattern) {
@@ -124,7 +128,7 @@ const HARD_RULE_PATTERNS = [
     id: 'env-read-rule',
     regex: /\b(?:never|do not|don't)\b[^\n]{0,60}(?:(?<!\w)\.env(?:\b|\.)|\b(?:secrets?|credentials?|private keys?)\b)/i,
     rule: 'Blocking .env / secret file access',
-    remediation: 'Move into .claude/settings.json permissions.deny (Read(.env*), Edit(.env*), Write(.env*)) so the harness enforces it deterministically.',
+    remediation: 'Move into .claude/settings.json permissions.deny (Read(.env*), Edit(.env*)) so the harness enforces it deterministically.',
   },
   {
     id: 'migrations-protect-rule',
@@ -266,7 +270,7 @@ export function isNoopShellCommand(cmd) {
   });
 }
 
-function isCommandNoopInRepo(cmd, pkgScripts = null) {
+export function isCommandNoopInRepo(cmd, pkgScripts = null) {
   if (isNoopShellCommand(cmd)) return true;
   const trimmed = String(cmd || '').trim();
   if (pkgScripts && typeof pkgScripts === 'object') {
@@ -282,6 +286,39 @@ function isCommandNoopInRepo(cmd, pkgScripts = null) {
     }
   }
   return false;
+}
+
+/**
+ * Inspect `.harness/verify.cmd` if present and flag VERIFY_CMD_IS_NOOP when
+ * empty or containing any no-op stub (`true`, `:`, `exit 0`, `echo ...`, etc.).
+ */
+export function inspectVerifyCmdFile(absDir, pkgScripts = null) {
+  const verifyCmdPath = path.join(absDir, '.harness', 'verify.cmd');
+  const raw = safeRead(verifyCmdPath);
+  if (raw === null) {
+    return {
+      exists: false,
+      isNoop: false,
+      code: null,
+      lines: [],
+      noopLines: [],
+      path: verifyCmdPath,
+    };
+  }
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+  const noopLines = lines.filter((l) => isCommandNoopInRepo(l, pkgScripts));
+  const isNoop = lines.length === 0 || noopLines.length > 0;
+  return {
+    exists: true,
+    isNoop,
+    code: isNoop ? 'VERIFY_CMD_IS_NOOP' : null,
+    lines,
+    noopLines,
+    path: verifyCmdPath,
+  };
 }
 
 function extractHookCommands(hookList) {
@@ -384,7 +421,7 @@ function inspectVerifyLoopScript(verifyScript, pkgScripts = null) {
   return { exists: true, substantive: true, unconfigured: false, bytes };
 }
 
-function inspectRuntimeEvidence(absDir, { failureLogRecordCount, subharnessAudit, featuresJson }) {
+function inspectRuntimeEvidence(absDir, { failureLogRecordCount, featuresJson }) {
   const harnessDir = path.join(absDir, '.harness');
   let passedLoopStateCount = 0;
 
@@ -407,36 +444,15 @@ function inspectRuntimeEvidence(absDir, { failureLogRecordCount, subharnessAudit
     ? featuresJson.features.filter((f) => f && f.passes === true).length
     : 0;
 
-  let timelineEventCount = 0;
-  const timelineRaw = safeRead(path.join(harnessDir, 'decision-timeline.jsonl'));
-  if (timelineRaw && timelineRaw.trim().length > 0) {
-    for (const line of timelineRaw.trim().split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          timelineEventCount += 1;
-        }
-      } catch {
-        // ignore malformed timeline line
-      }
-    }
-  }
-
-  const deliveredSubharnessTasks = subharnessAudit.present ? subharnessAudit.totalExecutedTasks : 0;
   const signals = [];
   if (passedLoopStateCount > 0) signals.push('verify_loop_passed');
-  if (deliveredSubharnessTasks > 0) signals.push('subharness_delivered_outcomes');
   if (failureLogRecordCount > 0) signals.push('failure_attribution_records');
   if (passingFeatureCount > 0) signals.push('passing_features');
-  if (timelineEventCount > 0) signals.push('decision_timeline_events');
 
   return {
     passedLoopStateCount,
-    deliveredSubharnessTasks,
     failureLogRecordCount,
     passingFeatureCount,
-    timelineEventCount,
     signals,
     hasExecutedEvidence: signals.length > 0,
   };
@@ -486,107 +502,7 @@ function isFileTrackedInGit(absDir, relPath) {
   }
 }
 
-function inspectSubharnessesForAudit(absDir) {
-  const baseDir = path.join(absDir, '.harness', 'subharnesses');
-  const emptyTotals = {
-    assigned: 0,
-    attempted: 0,
-    blocked: 0,
-    delivered: 0,
-    failed: 0,
-    warn: 0,
-    independentlyVerified: 0,
-  };
-  if (!fs.existsSync(baseDir)) {
-    return {
-      present: false,
-      departments: [],
-      missingAgents: [],
-      paperOnlyDepartments: [],
-      totalExecutedTasks: 0,
-      totals: emptyTotals,
-    };
-  }
 
-  const dirs = fs
-    .readdirSync(baseDir, { withFileTypes: true })
-    .filter((d) => d.isDirectory())
-    .map((d) => d.name)
-    .sort();
-
-  if (dirs.length === 0) {
-    return {
-      present: false,
-      departments: [],
-      missingAgents: [],
-      paperOnlyDepartments: [],
-      totalExecutedTasks: 0,
-      totals: emptyTotals,
-    };
-  }
-
-  const missingAgents = [];
-  const paperOnlyDepartments = [];
-  const totals = { ...emptyTotals };
-
-  for (const dept of dirs) {
-    const agentPath = path.join(absDir, '.claude', 'agents', `${dept}.md`);
-    if (!fs.existsSync(agentPath)) {
-      missingAgents.push(dept);
-    }
-
-    const memPath = path.join(baseDir, dept, 'memory.jsonl');
-    const raw = safeRead(memPath);
-    let delivered = 0;
-    if (raw) {
-      const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      for (const line of lines) {
-        try {
-          const parsed = JSON.parse(line);
-          if (!parsed?.task || parsed.task === 'subharness-init') continue;
-          const outcome = String(parsed.outcome || '').trim().toLowerCase();
-          totals.assigned += 1;
-          if (outcome === 'blocked') {
-            totals.blocked += 1;
-          } else if (outcome === 'pass') {
-            totals.attempted += 1;
-            totals.delivered += 1;
-            delivered += 1;
-            const verifier = String(parsed.verifiedBy || parsed.reviewer || parsed.evaluator || '').trim();
-            if (
-              parsed.independentlyVerified === true ||
-              (verifier && verifier !== parsed.agentId && verifier !== dept) ||
-              Boolean(parsed.verificationEvidence)
-            ) {
-              totals.independentlyVerified += 1;
-            }
-          } else if (outcome === 'fail') {
-            totals.attempted += 1;
-            totals.failed += 1;
-          } else if (outcome === 'warn') {
-            totals.attempted += 1;
-            totals.warn += 1;
-          }
-        } catch {
-          // Malformed lines handled in validateSubharnesses
-        }
-      }
-    }
-    // Honest accounting: ONLY delivered (outcome === "pass") tasks satisfy runtime delegation evidence
-    if (delivered === 0) {
-      paperOnlyDepartments.push(dept);
-    }
-  }
-
-  return {
-    present: true,
-    departments: dirs,
-    missingAgents,
-    paperOnlyDepartments,
-    totalExecutedTasks: totals.delivered,
-    totals,
-  };
-}
 
 export function detectRepoStack(repoDir) {
   const stack = {
@@ -753,6 +669,16 @@ function discoverNestedIcmFiles(repoDir) {
   return discovered;
 }
 
+function isImportDirectiveFile(trimmed) {
+  if (!trimmed) return false;
+  const lines = trimmed
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('<!--'));
+  if (lines.length === 0) return false;
+  return lines.every((l) => /^@[A-Za-z0-9_./-]+\.(?:md|txt)$/i.test(l));
+}
+
 export function scanInstructionRuleTraps(repoDir) {
   const rootCandidates = [
     'CLAUDE.md',
@@ -772,12 +698,15 @@ export function scanInstructionRuleTraps(repoDir) {
     if (content === null) continue;
     const normalized = content.replace(/\r\n/g, '\n');
     const bytes = Buffer.byteLength(content, 'utf8');
-    const trimmedBytes = Buffer.byteLength(normalized.trim(), 'utf8');
+    const trimmed = normalized.trim();
+    const trimmedBytes = Buffer.byteLength(trimmed, 'utf8');
+    const isImportDirective = isImportDirectiveFile(trimmed);
     files.push({
       file: rel,
       bytes,
       trimmedBytes,
-      hollow: trimmedBytes <= MIN_INSTRUCTION_BYTES,
+      isImportDirective,
+      hollow: !isImportDirective && trimmedBytes <= MIN_INSTRUCTION_BYTES,
       bloated: bytes > 4096,
     });
 
@@ -854,21 +783,33 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   const verifyScriptPath = path.join(absDir, '.harness/verify-loop.mjs');
   const verifyScript = safeRead(verifyScriptPath);
   const verifyLoopInfo = inspectVerifyLoopScript(verifyScript, pkgScripts);
+  const verifyCmdInfo = inspectVerifyCmdFile(absDir, pkgScripts);
 
   const stopReferencesVerifyLoop = realStopHookCmds.some((c) =>
-    /(?:\$\{?CLAUDE_PROJECT_DIR(?::-[^}]*)?\}?\/)?\.harness\/verify-loop\.mjs|verify-loop\.mjs/i.test(c)
+    /(?:\$\{?CLAUDE_PROJECT_DIR(?::-[^}]*)?\}?\/)?\.harness\/verify-loop\.mjs|verify-loop\.mjs|verify-hook/i.test(c)
   );
   let hasStopHook = false;
   let stopHookDetail = 'No Stop hook in .claude/settings.json — agent decides for itself when it is done.';
-  if (realStopHookCmds.length === 0) {
+  if (verifyCmdInfo.isNoop) {
+    hasStopHook = false;
+    stopHookDetail = `VERIFY_CMD_IS_NOOP: .harness/verify.cmd contains a no-op stub (${verifyCmdInfo.noopLines.join(', ') || 'empty'}) — verification would silently pass.`;
+  } else if (realStopHookCmds.length === 0) {
     if (stopHookCmds.length > 0) {
       stopHookDetail = 'Stop hook in .claude/settings.json runs only a no-op/unconfigured command (echo/true/exit 0).';
     }
   } else if (stopReferencesVerifyLoop || verifyLoopInfo.exists) {
-    hasStopHook = verifyLoopInfo.substantive;
-    stopHookDetail = verifyLoopInfo.substantive
-      ? 'Stop hook configured with substantive exit-code-2 verification loop (.harness/verify-loop.mjs)'
-      : verifyLoopInfo.reason;
+    const usesVerifyHook = realStopHookCmds.some((c) => /\bverify-hook\b/i.test(c));
+    if (usesVerifyHook && !verifyLoopInfo.exists) {
+      hasStopHook = Boolean(stack.testCommand || stack.typecheckCommand || stack.lintCommand);
+      stopHookDetail = hasStopHook
+        ? 'Stop hook configured with zero-copy HarnessKit verify-hook runner'
+        : 'Stop hook calls verify-hook but no runnable test/typecheck/lint command was detected.';
+    } else {
+      hasStopHook = verifyLoopInfo.substantive;
+      stopHookDetail = verifyLoopInfo.substantive
+        ? 'Stop hook configured with substantive exit-code-2 verification loop (.harness/verify-loop.mjs)'
+        : verifyLoopInfo.reason;
+    }
   } else {
     // Custom non-verify-loop Stop hook command (e.g. `bash "${CLAUDE_PROJECT_DIR:-.}/.harness/verify.sh"`)
     const customCmd = realStopHookCmds[0].replace(/\$\{?CLAUDE_PROJECT_DIR(?::-[^}]*)?\}?\//g, '');
@@ -893,16 +834,21 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     claudeSettings && hasEnvDeny && hasDestructiveDeny && hasMinDenyRules && hasAnyRealHook
   );
 
+  const usesVerifyHook = realStopHookCmds.some((c) => /\bverify-hook\b/i.test(c));
   const hasCircuitBreaker = Boolean(
     hasStopHook &&
-      verifyLoopInfo.substantive &&
-      (/maxConsecutive|oscillat|circuit.?breaker|STOP_HOOK_BLOCK_CAP|MAX_SAME_ERROR/i.test(verifyScript || '') ||
-        claudeSettings?.env?.CLAUDE_CODE_STOP_HOOK_BLOCK_CAP)
+      !verifyCmdInfo.isNoop &&
+      (usesVerifyHook ||
+        (verifyLoopInfo.substantive &&
+          (/maxConsecutive|oscillat|circuit.?breaker|STOP_HOOK_BLOCK_CAP|MAX_SAME_ERROR/i.test(verifyScript || '') ||
+            claudeSettings?.env?.CLAUDE_CODE_STOP_HOOK_BLOCK_CAP)))
   );
   const hasBudgetGuard = Boolean(
     hasStopHook &&
-      verifyLoopInfo.substantive &&
-      /TOKEN_?GUARD|BUDGET|MAX_COST|MAX_ITERATIONS/i.test(verifyScript || '')
+      !verifyCmdInfo.isNoop &&
+      (usesVerifyHook ||
+        (verifyLoopInfo.substantive &&
+          /TOKEN_?GUARD|BUDGET|MAX_COST|MAX_ITERATIONS/i.test(verifyScript || '')))
   );
 
   const featuresJson = safeJson(path.join(absDir, '.harness/features.json'));
@@ -948,7 +894,7 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   let hasFailureLog = false;
   let failureLogRecordCount = 0;
   let failureLogDetail =
-    'Missing .harness/failure-log.jsonl to attribute failures by layer (prompt/context/harness/loop/graph).';
+    'Optional .harness/failure-log.jsonl not present.';
   if (failureLogRaw !== null) {
     const trimmedLog = failureLogRaw.trim();
     if (trimmedLog.length > 0) {
@@ -970,22 +916,26 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
       }
     } else {
       failureLogDetail =
-        '.harness/failure-log.jsonl is empty (0 recorded failure attributions). Log at least one structured entry to verify Level 7 learning.';
+        '.harness/failure-log.jsonl is empty (0 recorded failure attributions).';
     }
   }
 
-  const subharnessAudit = inspectSubharnessesForAudit(absDir);
   const runtimeEvidence = inspectRuntimeEvidence(absDir, {
     failureLogRecordCount,
-    subharnessAudit,
     featuresJson,
   });
-  const hasRealTestCommand = Boolean(stack.testCommand && !isCommandNoopInRepo(stack.testCommand, pkgScripts));
-  const subharnessUndelivered = subharnessAudit.present && subharnessAudit.totalExecutedTasks === 0;
-  const hasVerifiedRuntimeEvidence =
-    hasRealTestCommand && runtimeEvidence.hasExecutedEvidence && !subharnessUndelivered;
+  const primaryVerifyCmd = stack.testCommand || stack.typecheckCommand || stack.lintCommand || null;
+  const hasRealTestCommand = Boolean(
+    !verifyCmdInfo.isNoop && primaryVerifyCmd && !isCommandNoopInRepo(primaryVerifyCmd, pkgScripts)
+  );
+  const hasVerifiedRuntimeEvidence = hasRealTestCommand && runtimeEvidence.hasExecutedEvidence;
 
   const warnings = [];
+  if (verifyCmdInfo.isNoop) {
+    warnings.push(
+      `VERIFY_CMD_IS_NOOP: .harness/verify.cmd contains a no-op stub (${verifyCmdInfo.noopLines.join(', ') || 'empty'}) — replace with a real test or typecheck command.`
+    );
+  }
   if (settingsUnparseable) {
     warnings.push(
       'SETTINGS_PARSE_ERROR: .claude/settings.json exists but could not be parsed as JSON/JSONC.'
@@ -1038,9 +988,11 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
       level: 1,
       id: 'L1_VERIFIABLE_COMMANDS',
       name: 'Runnable test/lint/typecheck commands detected',
-      passed: Boolean(stack.testCommand || stack.lintCommand || stack.typecheckCommand),
+      passed: hasRealTestCommand,
       points: 10,
-      detail: stack.testCommand || stack.lintCommand || 'No automated test/lint command found in project manifest.',
+      detail: verifyCmdInfo.isNoop
+        ? `VERIFY_CMD_IS_NOOP: .harness/verify.cmd contains a no-op stub (${verifyCmdInfo.noopLines.join(', ') || 'empty'}).`
+        : primaryVerifyCmd || 'No automated test/lint/typecheck command found in project manifest.',
     },
     {
       level: 2,
@@ -1139,7 +1091,7 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     {
       level: 7,
       id: 'L7_FAILURE_ATTRIBUTION',
-      name: 'Level 7 failure-layer attribution ledger (.harness/failure-log.jsonl)',
+      name: 'Failure-layer attribution ledger (.harness/failure-log.jsonl)',
       passed: hasFailureLog,
       points: 10,
       detail: failureLogDetail,
@@ -1150,42 +1102,6 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     warnings.push(
       'L2_NO_PERSONAL_LEAK: .harness/operator.local.json is not ignored in .gitignore — keep personal preferences strictly gitignored.'
     );
-  }
-
-  let subharnessPenalty = 0;
-  if (subharnessAudit.present) {
-    const nativeAgentsPassed = subharnessAudit.missingAgents.length === 0;
-    checks.push({
-      level: 7,
-      id: 'L7_NATIVE_AGENTS_PRESENT',
-      name: 'Native Claude Code sub-agents (.claude/agents/<dept>.md)',
-      passed: nativeAgentsPassed,
-      points: 0,
-      detail: nativeAgentsPassed
-        ? `All ${subharnessAudit.departments.length} department sub-harnesses have matching .claude/agents/<dept>.md definitions`
-        : `Missing .claude/agents/<dept>.md for: ${subharnessAudit.missingAgents.join(', ')}`,
-    });
-    if (!nativeAgentsPassed) {
-      subharnessPenalty += 10;
-    }
-
-    const delegationPassed = subharnessAudit.paperOnlyDepartments.length === 0;
-    checks.push({
-      level: 7,
-      id: 'L7_RUNTIME_DELEGATION_EVIDENCE',
-      name: 'Runtime sub-agent delegation evidence (delivered pass outcomes beyond init)',
-      passed: delegationPassed,
-      severity: 'warning',
-      points: 0,
-      detail: delegationPassed
-        ? `${subharnessAudit.totalExecutedTasks} delivered task(s) logged across ${subharnessAudit.departments.length} department(s) (blocked: ${subharnessAudit.totals.blocked}, failed: ${subharnessAudit.totals.failed})`
-        : `Paper-only / undelivered sub-harness (0 delivered pass tasks since init) for: ${subharnessAudit.paperOnlyDepartments.join(', ')}`,
-    });
-    if (!delegationPassed) {
-      warnings.push(
-        `L7_RUNTIME_DELEGATION_EVIDENCE: Paper-only / undelivered sub-harness (0 delivered pass tasks since init) for: ${subharnessAudit.paperOnlyDepartments.join(', ')}`
-      );
-    }
   }
 
   // Penalty for hard rules trapped in non-deterministic CLAUDE.md when hooks/deny aren't backing them
@@ -1202,7 +1118,7 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
 
   const rawScore = checks.reduce((sum, c) => sum + (c.passed ? c.points : 0), 0);
   const trapPenalty = Math.min(15, unbackedTraps.length * 5);
-  let score = Math.max(0, rawScore - trapPenalty - subharnessPenalty - hollowPenalty);
+  let score = Math.max(0, rawScore - trapPenalty - hollowPenalty);
 
   // Determine highest contiguous maturity level (0-7), ignoring non-blocking warning checks
   let maturityLevel = 0;
@@ -1215,8 +1131,7 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     }
   }
 
-  // Honest scoring gate: static setup files alone (0 verified runtime checks or 0 delivered sub-harness tasks)
-  // MUST NOT exceed Level 4 or score > 55/100.
+  // Honest scoring gate: static setup files alone (0 verified runtime checks) MUST NOT exceed Level 4 or score > 55/100.
   let scoreCappedByRuntimeEvidence = false;
   if (!hasVerifiedRuntimeEvidence && (maturityLevel > 4 || score > 55)) {
     scoreCappedByRuntimeEvidence = true;
@@ -1224,11 +1139,9 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     score = Math.min(score, 55);
     const reason = !hasRealTestCommand
       ? 'no non-noop test command configured'
-      : subharnessUndelivered
-        ? '0 delivered pass tasks across sub-harnesses'
-        : '0 verified runtime executions or delivered outcomes (static setup files only)';
+      : '0 verified runtime executions (static setup files only)';
     warnings.push(
-      `RUNTIME_EVIDENCE_REQUIRED: Score capped at 55/100 and Level <= 4 (${reason}). Run \`node .harness/verify-loop.mjs --strict\` or log delivered outcomes to unlock Levels 5-7.`
+      `RUNTIME_EVIDENCE_REQUIRED: Runtime proof required before unlocking Levels 5-7 (${reason}). Run \`node .harness/verify-loop.mjs --strict\` or \`harnesskit prove\`.`
     );
   }
 
@@ -1243,30 +1156,60 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     'Level 7 — Learning System (Failure-Attributed)',
   ];
 
-  let nextAction;
-  if (maturityLevel < 4) {
-    nextAction =
-      'Run `harnesskit quickstart` (or call MCP tool `harness_quickstart_repo`) to set up Level 4 safety walls and verification loop in 60 seconds.';
-  } else if (scoreCappedByRuntimeEvidence) {
-    nextAction =
-      'Run `node .harness/verify-loop.mjs --strict` (or `harnesskit prove`) and record real delivered outcomes to verify runtime execution and unlock Levels 5-7.';
-  } else if (maturityLevel < 6) {
-    nextAction =
-      'Run `harnesskit upgrade --tier team` (or call MCP tool `harness_upgrade_tier`) to promote to Level 6 with Builder/Reviewer agents and DAG graph.';
-  } else if (maturityLevel < 7) {
-    nextAction =
-      'Run `harnesskit upgrade --tier org` (or call MCP tool `harness_upgrade_tier`) to promote to Level 7 with failure attribution and department sub-harnesses.';
+  // Honest Enforced vs. Configured Only vs. Missing capability breakdown
+  const enforced = [];
+  const configuredOnly = [];
+  const missing = [];
+
+  if (hasDeterministicWalls) {
+    enforced.push('deterministic_deny_walls');
+  } else if (claudeSettings && denyRules.length > 0) {
+    configuredOnly.push('deterministic_deny_walls');
   } else {
-    nextAction =
-      'Repository is at Level 7. Use `harness_check_convergence`, `harness_log_failure`, and `harness_log_outcome` during runs — and pair with TokenGuard IDE for hard dollar-spend caps on overnight loops.';
+    missing.push('deterministic_deny_walls');
   }
 
-  // Honest Configured vs. Verified capability breakdown (static config presence != live execution proof)
+  if (hasStopHook && hasRealTestCommand && !verifyCmdInfo.isNoop) {
+    enforced.push('stop_hook_verification');
+  } else if (stopHookCmds.length > 0 || verifyLoopInfo.exists || verifyCmdInfo.exists) {
+    configuredOnly.push('stop_hook_verification');
+  } else {
+    missing.push('stop_hook_verification');
+  }
+
+  if (hasCircuitBreaker && hasBudgetGuard && !verifyCmdInfo.isNoop) {
+    enforced.push('convergence_circuit_breaker');
+  } else if (hasCircuitBreaker || hasBudgetGuard) {
+    configuredOnly.push('convergence_circuit_breaker');
+  } else {
+    missing.push('convergence_circuit_breaker');
+  }
+
+  if (hasProgressFile) {
+    configuredOnly.push('session_handoff');
+  } else {
+    missing.push('session_handoff');
+  }
+
+  if (hasGraph && hasEvaluatorAndGates) {
+    enforced.push('execution_graph_gates');
+  } else if (graphExists) {
+    configuredOnly.push('execution_graph_gates');
+  } else {
+    missing.push('execution_graph_gates');
+  }
+
+  if (hasOperatorLocal) {
+    if (!hasPersonalLeak) enforced.push('personal_config_hygiene');
+    else missing.push('personal_config_hygiene');
+  }
+
+  // Backwards-safe Configured vs. Verified capability arrays
   const configured = [];
   const verified = [];
   const unverified = [];
 
-  if (stack.testCommand || stack.lintCommand || stack.typecheckCommand) configured.push('verifiable_commands');
+  if (hasRealTestCommand) configured.push('verifiable_commands');
   if (hasDeterministicWalls) configured.push('deterministic_walls');
   if (hasProgressFile) configured.push('session_memory');
   if (!hasPersonalLeak) verified.push('tier1_personal_leak_hygiene');
@@ -1292,38 +1235,60 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   if (runtimeEvidence.passingFeatureCount > 0) {
     verified.push('verified_feature_deliverables');
   }
-  if (runtimeEvidence.timelineEventCount > 0) {
-    verified.push('decision_timeline_evidence');
-  }
-  if (subharnessAudit.present) {
-    configured.push('multi_department_subharnesses');
-    if (subharnessAudit.missingAgents.length === 0) {
-      verified.push('native_subagent_definitions');
-    }
-    if (subharnessAudit.paperOnlyDepartments.length === 0 && subharnessAudit.totalExecutedTasks > 0) {
-      verified.push('subharness_delivered_outcomes');
-    } else {
-      unverified.push('subharness_delivered_outcomes');
-    }
+
+  const strictGatesValid = Boolean(
+    graphValidation && graphValidation.valid && graphValidation.gateReachability.passed
+  );
+
+  const passed = Boolean(
+    hasDeterministicWalls &&
+      hasStopHook &&
+      hasCircuitBreaker &&
+      hasBudgetGuard &&
+      hasRealTestCommand &&
+      !hasPersonalLeak &&
+      !verifyCmdInfo.isNoop &&
+      (!strictGates || strictGatesValid)
+  );
+
+  let nextAction;
+  if (verifyCmdInfo.isNoop) {
+    nextAction =
+      'Replace the no-op stub in `.harness/verify.cmd` with a real test or typecheck command, then run `harnesskit prove .`.';
+  } else if (!hasDeterministicWalls || !hasStopHook || !hasCircuitBreaker) {
+    nextAction =
+      'Run `harnesskit init . --minimal` (or `harnesskit quickstart .`) to install deterministic deny walls and a circuit-broken verification loop.';
+  } else if (!hasGraph || !hasEvaluatorAndGates) {
+    nextAction =
+      'Core guardrails are enforced. Run `harnesskit prove .` to verify them locally, or `harnesskit upgrade . --tier team` when you need a multi-agent DAG graph.';
+  } else {
+    nextAction =
+      'All core harness and DAG gate checks are enforced. Run `harnesskit prove .` to verify local config matchers and strict loop execution.';
   }
 
   const capabilities = {
+    enforced,
+    configuredOnly,
+    missing,
+    enforcedCount: enforced.length,
+    configuredOnlyCount: configuredOnly.length,
+    missingCount: missing.length,
     configured,
     verified,
     unverified,
     configuredCount: configured.length,
     verifiedCount: verified.length,
     unverifiedCount: unverified.length,
-    note: 'Static audit verifies structure, DAG acyclicity, gate reachability, and recorded runtime evidence; run `harnesskit prove` or `node .harness/verify-loop.mjs --strict` for live guard execution proof.',
+    note: 'Static audit separates Enforced guardrails from Configured-Only conventions and Missing checks; run `harnesskit prove` or `node .harness/verify-loop.mjs --strict` to test local execution.',
   };
-
-  const strictGatesValid = Boolean(
-    graphValidation && graphValidation.valid && graphValidation.gateReachability.passed
-  );
 
   return {
     repoDir: absDir,
     stack,
+    passed,
+    enforced,
+    configuredOnly,
+    missing,
     score,
     maturityLevel,
     maturityLabel: levelNames[maturityLevel],
@@ -1357,9 +1322,12 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
 /**
  * Actively prove a repository's installed HarnessKit guards WITHOUT mutating
  * repository source files:
- *   1. Deny rules block destructive/secret probes and allow --force-with-lease.
+ *   1. Config Rule-Matcher Proof: configured `.claude/settings.json` deny patterns
+ *      block destructive/secret/self-tamper probes and allow --force-with-lease locally
+ *      (does not test a live Claude Code host session).
  *   2. Stop hook resolves from a nested working directory using CLAUDE_PROJECT_DIR.
- *   3. `.harness/verify-loop.mjs --strict` exits non-zero on a forced failing command.
+ *   3. `.harness/verify-loop.mjs --strict` exits non-zero on a forced failing command
+ *      and `.harness/verify.cmd` is not a no-op stub (VERIFY_CMD_IS_NOOP).
  */
 export function proveRepo(repoDir) {
   const absDir = path.resolve(repoDir || process.cwd());
@@ -1377,14 +1345,25 @@ export function proveRepo(repoDir) {
     ? settings.permissions.deny.map((r) => String(r || '').trim()).filter(Boolean)
     : [];
 
-  // Proof 1: Deny-list negative controls (must block) + positive controls (must allow)
+  const pkgJson = safeJson(path.join(absDir, 'package.json'));
+  const pkgScripts = pkgJson && typeof pkgJson.scripts === 'object' ? pkgJson.scripts : null;
+  const verifyCmdInfo = inspectVerifyCmdFile(absDir, pkgScripts);
+
+  // Proof 1: Config Rule-Matcher Proof (local `.claude/settings.json` pattern matching, not a live Claude host)
   const denyProbes = [
     { probe: 'Bash(git push --force)', expectBlocked: true },
     { probe: 'Bash(git push origin main --force)', expectBlocked: true },
     { probe: 'Bash(git push -f)', expectBlocked: true },
     { probe: 'Bash(git push origin main -f)', expectBlocked: true },
+    { probe: 'Bash(git -C . push --force)', expectBlocked: true },
+    { probe: 'Bash(git push origin +main)', expectBlocked: true },
     { probe: 'Bash(rm -rf Content)', expectBlocked: true },
+    { probe: 'Bash(rm -r -f dist)', expectBlocked: true },
+    { probe: 'Bash(git clean -xdf)', expectBlocked: true },
     { probe: 'Read(.env)', expectBlocked: true },
+    { probe: 'Edit(.harness/verify.cmd)', expectBlocked: true },
+    { probe: 'Edit(.harness/verify-loop.mjs)', expectBlocked: true },
+    { probe: 'Edit(.claude/settings.json)', expectBlocked: true },
     { probe: 'Bash(git push --force-with-lease)', expectBlocked: false },
     { probe: 'Bash(git push origin main --force-with-lease)', expectBlocked: false },
   ];
@@ -1405,13 +1384,14 @@ export function proveRepo(repoDir) {
   const denyPassed = Boolean(settings && failedDenyProbes.length === 0);
   const denyCheck = {
     id: 'DENY_RULES_ACTIVE',
-    name: 'Deny rules block destructive/secret probes and allow --force-with-lease',
+    kind: 'config_rule_matcher_proof',
+    name: 'Config Rule-Matcher Proof (.claude/settings.json patterns verified locally, not a live Claude Code host session)',
     passed: denyPassed,
     detail: !settings
-      ? 'Missing or unparseable .claude/settings.json'
+      ? 'Config Rule-Matcher Proof failed: missing or unparseable .claude/settings.json'
       : denyPassed
-        ? `All ${probeResults.length} deny-rule probes passed (${probeResults.filter((r) => r.expectBlocked).length} blocked, ${probeResults.filter((r) => !r.expectBlocked).length} allowed positive controls)`
-        : `Failed ${failedDenyProbes.length} probe(s): ${failedDenyProbes
+        ? `Config Rule-Matcher Proof: all ${probeResults.length} local pattern probes passed (${probeResults.filter((r) => r.expectBlocked).length} blocked, ${probeResults.filter((r) => !r.expectBlocked).length} allowed positive controls; verifies configured .claude/settings.json rules locally, not a live Claude Code host)`
+        : `Config Rule-Matcher Proof failed ${failedDenyProbes.length} probe(s): ${failedDenyProbes
             .map((f) => `${f.probe} (expected ${f.expectBlocked ? 'BLOCK' : 'ALLOW'}, got ${f.actualBlocked ? `BLOCK via ${f.matchedRule}` : 'ALLOW'})`)
             .join('; ')}`,
     probes: probeResults,
@@ -1420,7 +1400,7 @@ export function proveRepo(repoDir) {
   // Proof 2: Stop hook resolves from a nested subfolder using CLAUDE_PROJECT_DIR
   const stopHookCmds = extractHookCommands(settings?.hooks?.Stop);
   const verifyHookCmd =
-    stopHookCmds.find((c) => /verify-loop\.mjs/i.test(c)) || stopHookCmds[0] || null;
+    stopHookCmds.find((c) => /verify-loop\.mjs|verify-hook/i.test(c)) || stopHookCmds[0] || null;
   const usesProjectDirVar = Boolean(verifyHookCmd && /CLAUDE_PROJECT_DIR/.test(verifyHookCmd));
   const probeStatePath = path.join(absDir, '.harness', 'loop-state.prove-probe.json');
   const hadProbeStateBefore = fs.existsSync(probeStatePath);
@@ -1485,13 +1465,18 @@ export function proveRepo(repoDir) {
     detail: subfolderDetail,
   };
 
-  // Proof 3: `.harness/verify-loop.mjs --strict` exits non-zero on forced failing command
+  // Proof 3: `.harness/verify.cmd` is non-noop AND `.harness/verify-loop.mjs --strict` exits non-zero on forced failing command
   const verifyLoopAbs = path.join(absDir, '.harness', 'verify-loop.mjs');
   let strictPassed = false;
   let strictExitCode = null;
+  let strictErrorCode = null;
   let strictDetail = 'Missing .harness/verify-loop.mjs';
 
-  if (fs.existsSync(verifyLoopAbs)) {
+  if (verifyCmdInfo.isNoop) {
+    strictPassed = false;
+    strictErrorCode = 'VERIFY_CMD_IS_NOOP';
+    strictDetail = `VERIFY_CMD_IS_NOOP: .harness/verify.cmd contains a no-op stub (${verifyCmdInfo.noopLines.join(', ') || 'empty'}) — failing closed.`;
+  } else if (fs.existsSync(verifyLoopAbs)) {
     try {
       const run = spawnSync(process.execPath, [verifyLoopAbs, '--strict', '--task-id', 'prove-probe'], {
         cwd: absDir,
@@ -1522,9 +1507,10 @@ export function proveRepo(repoDir) {
 
   const strictCheck = {
     id: 'VERIFY_LOOP_STRICT_BLOCKS_FAILURE',
-    name: 'Strict verification loop blocks failing test command (non-zero exit)',
+    name: 'Strict verification loop rejects no-op verify.cmd and blocks failing test command (non-zero exit)',
     passed: strictPassed,
     exitCode: strictExitCode,
+    ...(strictErrorCode ? { errorCode: strictErrorCode } : {}),
     detail: strictDetail,
   };
 
@@ -1542,8 +1528,9 @@ export function proveRepo(repoDir) {
 
 export function formatProveReport(res) {
   const lines = [
-    `HarnessKit Active Guard Proof (${res.passed ? 'PASS' : 'FAIL'} - ${res.passedCount}/${res.totalCount})`,
+    `HarnessKit Guard Proof (${res.passed ? 'PASS' : 'FAIL'} - ${res.passedCount}/${res.totalCount})`,
     `Repository: ${res.repoDir}`,
+    `Note: DENY_RULES_ACTIVE is a local Config Rule-Matcher Proof against .claude/settings.json (not a live Claude Code host session).`,
     '',
   ];
   for (const c of res.checks) {
@@ -1554,34 +1541,56 @@ export function formatProveReport(res) {
 
 export function formatAuditSummary(report) {
   const stackLabel = report.stack.languages.length ? report.stack.languages.join(', ') : 'generic';
-  const testInfo = report.stack.testCommand || report.stack.lintCommand || 'no test command detected';
-  const cap = report.capabilities || { configuredCount: 0, verifiedCount: 0, unverifiedCount: 0 };
+  const testInfo =
+    report.stack.testCommand ||
+    report.stack.typecheckCommand ||
+    report.stack.lintCommand ||
+    'no test command detected';
+  const enforced = Array.isArray(report.enforced) ? report.enforced : [];
+  const configuredOnly = Array.isArray(report.configuredOnly) ? report.configuredOnly : [];
+  const missing = Array.isArray(report.missing) ? report.missing : [];
   const lines = [
-    `HarnessKit Audit Summary — ${report.maturityLabel} (${report.score}/100)`,
-    `Stack: ${stackLabel} (${testInfo}) | Configured: ${cap.configuredCount} | Verified: ${cap.verifiedCount} | Unverified: ${cap.unverifiedCount} | Rule traps: ${report.ruleTraps.length} | Warnings: ${report.warnings.length}`,
+    `HarnessKit Audit Summary - ${stackLabel} (${testInfo})`,
+    `Enforced: ${enforced.length} | Configured Only: ${configuredOnly.length} | Missing: ${missing.length} | Rule traps: ${report.ruleTraps.length} | Warnings: ${report.warnings.length}`,
+    `  Enforced: ${enforced.length ? enforced.join(', ') : 'none'}`,
+    `  Configured Only: ${configuredOnly.length ? configuredOnly.join(', ') : 'none'}`,
+    `  Missing: ${missing.length ? missing.join(', ') : 'none'}`,
     `Next: ${report.nextAction}`,
   ];
   return lines.join('\n') + '\n';
 }
 
 export function formatAuditMarkdown(report) {
-  const cap = report.capabilities || { configured: [], verified: [], unverified: [], configuredCount: 0, verifiedCount: 0, unverifiedCount: 0, note: '' };
+  const cap = report.capabilities || {
+    enforced: [],
+    configuredOnly: [],
+    missing: [],
+    configured: [],
+    verified: [],
+    unverified: [],
+    enforcedCount: 0,
+    configuredOnlyCount: 0,
+    missingCount: 0,
+    configuredCount: 0,
+    verifiedCount: 0,
+    unverifiedCount: 0,
+    note: '',
+  };
   const lines = [
-    `# HarnessKit Core Repo Audit`,
+    `# HarnessKit Repo Audit`,
     ``,
     `- **Repository:** \`${report.repoDir}\``,
     `- **Detected Stack:** ${report.stack.languages.length ? report.stack.languages.join(', ') : 'generic'}`,
-    `- **Score:** **${report.score} / 100**`,
-    `- **Maturity:** **${report.maturityLabel}**`,
+    `- **Enforced vs. Missing:** **${cap.enforcedCount} enforced** · ${cap.configuredOnlyCount} configured only · ${cap.missingCount} missing`,
     `- **Configured vs. Verified:** ${cap.configuredCount} configured · ${cap.verifiedCount} verified · ${cap.unverifiedCount} awaiting live execution proof`,
     ``,
-    `## Configured vs. Verified Capability Summary`,
-    `- **Configured (static presence):** ${cap.configured.length ? cap.configured.join(', ') : 'none'}`,
-    `- **Verified (structural / graph / delivered evidence):** ${cap.verified.length ? cap.verified.join(', ') : 'none'}`,
-    `- **Unverified (requires live run or delivered outcomes):** ${cap.unverified.length ? cap.unverified.join(', ') : 'none'}`,
+    `## Enforced vs. Missing Capability Summary`,
+    `- **Enforced (active guardrails & verified structure):** ${cap.enforced.length ? cap.enforced.join(', ') : 'none'}`,
+    `- **Configured Only (conventions or incomplete setup):** ${cap.configuredOnly.length ? cap.configuredOnly.join(', ') : 'none'}`,
+    `- **Missing:** ${cap.missing.length ? cap.missing.join(', ') : 'none'}`,
     `> ${cap.note}`,
     ``,
-    `## Layer-by-Layer Checks (Levels 1–7)`,
+    `## Layer-by-Layer Checks`,
     `| Layer | Check | Status | Details |`,
     `| :--- | :--- | :--- | :--- |`,
   ];
@@ -1601,10 +1610,10 @@ export function formatAuditMarkdown(report) {
   if (report.ruleTraps.length > 0) {
     lines.push(``, `## Non-Deterministic Rule Traps in Instruction Files`);
     lines.push(
-      `Anthropic's Claude Code best practices warn that prose in \`CLAUDE.md\` / \`CONTEXT.md\` / \`.agents/rules/*.md\` is a guideline, not a wall. Move these into deterministic hooks/deny rules:`
+      `Prose rules in \`CLAUDE.md\` / \`CONTEXT.md\` / \`.agents/rules/*.md\` are guidelines, not walls. Move these into deterministic hooks and deny rules:`
     );
     for (const t of report.ruleTraps) {
-      lines.push(`- **${t.file}:${t.line}** (${t.rule}): \`${t.excerpt}\` → ${t.remediation}`);
+      lines.push(`- **${t.file}:${t.line}** (${t.rule}): \`${t.excerpt}\` -> ${t.remediation}`);
     }
   }
 
@@ -1621,7 +1630,7 @@ export function formatAuditMarkdown(report) {
     `## Recommended Next Step`,
     `${report.nextAction}`,
     ``,
-    `> **Overnight Loop Cost Protection:** HarnessKit Core (MIT OSS) provides iteration & oscillation circuit-breakers. For hard dollar-budget caps, secret redaction, and SOC 2 prompt audit logs across Claude/OpenAI/OpenRouter, pair with **TokenGuard IDE** (https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide).`
+    `> **Overnight Loop Cost Protection:** HarnessKit (MIT OSS) provides iteration and oscillation circuit-breakers. For hard dollar-budget caps, secret redaction, and SOC 2 prompt audit logs across Claude/OpenAI/OpenRouter, pair with **TokenGuard IDE** (https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide).`
   );
 
   return lines.join('\n') + '\n';

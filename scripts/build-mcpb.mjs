@@ -116,7 +116,7 @@ const manifest = {
   display_name: 'HarnessKit - Repo Agent Harnesses, Loops & Graphs',
   version: VERSION,
   description:
-    'Read-only-default local MCP server for HarnessKit Levels 0-7 repo audits, strict-gates DAG validation, sub-harness checks, and allowlist-only HUD snapshots (4 read-only tools by default).',
+    'Read-only-default local MCP server for HarnessKit repo audits (Enforced vs. Missing), strict-gates DAG validation, and local guard proofs (3 read-only tools by default).',
   author: {
     name: 'Hypnotic Assembly LLC',
     url: 'https://github.com/jsearsy',

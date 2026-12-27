@@ -1,0 +1,42 @@
+name: HarnessKit CI & Self-Dogfood
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run full unit & regression test suite
+        run: npm test
+
+      - name: Dogfood audit summary on HarnessKit itself
+        run: node bin/harnesskit.mjs audit . --summary
+
+      - name: Dogfood init --minimal and prove in isolated temp copy
+        run: |
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+          cp package.json "$TMP_DIR/"
+          cp -r bin src test "$TMP_DIR/"
+          node bin/harnesskit.mjs init "$TMP_DIR" --minimal --json
+          node bin/harnesskit.mjs prove "$TMP_DIR" --json
+
+      - name: Verify reproducible MCPB build matches server.json SHA-256
+        run: |
+          TMP_MCPB="$(mktemp -u)/harnesskit-ci.mcpb"
+          node scripts/build-mcpb.mjs "$TMP_MCPB"
+          ACTUAL_SHA="$(sha256sum "$TMP_MCPB" | awk '{print $1}')"
+          EXPECTED_SHA="$(node -p "require('./server.json').packages[0].fileSha256")"
+          rm -f "$TMP_MCPB"
+          echo "Actual SHA-256:   $ACTUAL_SHA"
+          echo "Expected SHA-256: $EXPECTED_SHA"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"

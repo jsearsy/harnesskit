@@ -1,0 +1,15 @@
+{
+  "description": "HarnessKit zero-copy Stop hook verification loop with session-scoped circuit-breaker",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/bin/harnesskit.mjs\" verify-hook --claude-stop-adapter"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,17 +1,15 @@
 /**
- * HarnessKit v1.2 — Stack-Aware Progressive Repo Harness, Loop & Graph Scaffolder.
+ * HarnessKit v2.0.0 — Stack-Aware Progressive Repo Harness, Loop & Graph Scaffolder.
  *
  * Supports progressive disclosure:
- *   - Day 1 (L4 Starter — `quickstart` / `init --tier starter`):
+ *   - Minimal (`init --minimal`):
+ *       .claude/settings.json + .harness/verify-loop.mjs
+ *   - Starter (`quickstart` / `init --tier starter`):
  *       .claude/settings.json, .harness/verify-loop.mjs, .harness/progress.md,
  *       .harness/operator.local.json.example, .gitignore entry for .harness/operator.local.json
- *   - Day 7 (L6 Team — `upgrade --tier team`):
+ *   - Team (`upgrade --tier team`):
  *       Adds .harness/features.json, .harness/init.sh, .harness/graph.json,
  *       .claude/agents/builder.md, and read-only .claude/agents/reviewer.md
- *   - Day 30 (L7 Org — `upgrade --tier org`):
- *       Adds .harness/failure-log.jsonl, multi-department sub-harnesses (engineering, product,
- *       marketing, finance, compliance), native .claude/agents/<dept>.md, and
- *       .harness/coordinator-contract.md
  */
 
 import fs from 'node:fs';
@@ -24,7 +22,6 @@ import {
   findMatchingDenyRule,
   matchesDenyRule,
 } from './audit.mjs';
-import { DEFAULT_DEPARTMENTS, scaffoldSubharnesses } from './subharness.mjs';
 import {
   appendJsoncArrayItems,
   parseJsonc,
@@ -40,7 +37,11 @@ export {
   parseJsonc,
   stripJsonComments,
 };
-export const VALID_TIERS = ['starter', 'team', 'org'];
+export const VALID_TIERS = ['starter', 'team'];
+
+function resolvePrimaryVerifyCommand(stack) {
+  return stack?.testCommand || stack?.typecheckCommand || stack?.lintCommand || null;
+}
 
 const OPERATOR_LOCAL_EXAMPLE = {
   schemaVersion: '1.0.0',
@@ -63,9 +64,9 @@ function buildVerifyLoopScript(stack) {
 
   return `#!/usr/bin/env node
 /**
- * HarnessKit Core v1.3.1 — Strict CI Verifier & Thin Claude Stop-Hook Adapter
- * with Volatile Output Normalization, Per-Task State, 32 MB Buffer, Distinct Timeout
- * Reporting, and Tree-Hash-Bound Circuit-Breaker.
+ * HarnessKit v2.0.0 — Strict CI Verifier & Thin Claude Stop-Hook Adapter
+ * with Full-Tail Volatile Output Normalization, Session-Scoped & Per-Task State,
+ * 32 MB Buffer, Distinct Timeout Reporting, and Tree-Hash-Bound Circuit-Breaker.
  *
  * Modes:
  *   - Default / --strict (CI, pre-push, CLI):
@@ -147,11 +148,29 @@ function detectWorktreeTaskId() {
   return '';
 }
 
+function hashSessionId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return createHash('sha256').update(s, 'utf8').digest('hex').slice(0, 10);
+}
+
+function resolveStatePath(taskId, sessionId) {
+  const sessHash = hashSessionId(sessionId);
+  if (taskId && sessHash) {
+    return path.join(HARNESS_DIR, \`loop-state.\${taskId}.s-\${sessHash}.json\`);
+  }
+  if (sessHash) {
+    return path.join(HARNESS_DIR, \`loop-state.s-\${sessHash}.json\`);
+  }
+  return taskId
+    ? path.join(HARNESS_DIR, \`loop-state.\${taskId}.json\`)
+    : path.join(HARNESS_DIR, '.loop-state.json');
+}
+
 const RAW_TASK_ID = readFlagValue('--task-id') || process.env.HARNESS_TASK_ID || detectWorktreeTaskId();
 const TASK_ID = sanitizeTaskId(RAW_TASK_ID);
-const STATE_PATH = TASK_ID
-  ? path.join(HARNESS_DIR, \`loop-state.\${TASK_ID}.json\`)
-  : path.join(HARNESS_DIR, '.loop-state.json');
+let SESSION_ID = String(readFlagValue('--session-id') || process.env.HARNESS_SESSION_ID || '').trim();
+let STATE_PATH = resolveStatePath(TASK_ID, SESSION_ID);
 
 async function readHookStdin() {
   if (!CLAUDE_STOP_ADAPTER || process.stdin.isTTY) return {};
@@ -193,10 +212,24 @@ function emitStopAdapterRelease(systemMessage) {
   process.stdout.write(JSON.stringify({ continue: true, systemMessage }) + '\\n');
 }
 
+function isNoopVerifyCommand(cmd) {
+  const trimmed = String(cmd || '').trim();
+  if (!trimmed) return true;
+  if (/VERIFY_CMD_UNCONFIGURED|Configure your (?:real )?(?:test|verify) command/i.test(trimmed)) {
+    return true;
+  }
+  const parts = trimmed.split(/\\s*(?:&&|\\|\\||;)\\s*/).filter(Boolean);
+  if (parts.length === 0) return true;
+  return parts.every((part) => {
+    const p = part.trim();
+    return p === 'true' || p === ':' || /^exit\\s+0$/i.test(p) || /^echo\\b/i.test(p) || /^printf\\b/i.test(p) || /^nop$/i.test(p);
+  });
+}
+
 function resolveRuntimeCommands() {
   const envCmd = String(process.env.HARNESS_VERIFY_CMD || '').trim();
   if (envCmd) {
-    return { commands: [envCmd], unconfigured: false, source: 'HARNESS_VERIFY_CMD' };
+    return { commands: [envCmd], unconfigured: false, noop: false, source: 'HARNESS_VERIFY_CMD' };
   }
   if (fs.existsSync(VERIFY_CMD_FILE)) {
     try {
@@ -205,14 +238,22 @@ function resolveRuntimeCommands() {
         .split(/\\r?\\n/)
         .map((l) => l.trim())
         .filter((l) => l && !l.startsWith('#'));
-      if (lines.length > 0) {
-        return { commands: lines, unconfigured: false, source: '.harness/verify.cmd' };
+      const noopLines = lines.filter((l) => isNoopVerifyCommand(l));
+      if (lines.length === 0 || noopLines.length > 0) {
+        return {
+          commands: [],
+          unconfigured: false,
+          noop: true,
+          noopLines,
+          source: '.harness/verify.cmd',
+        };
       }
+      return { commands: lines, unconfigured: false, noop: false, source: '.harness/verify.cmd' };
     } catch {
       // fall back to static COMMANDS
     }
   }
-  return { commands: COMMANDS, unconfigured: VERIFY_CMD_UNCONFIGURED, source: 'scaffold' };
+  return { commands: COMMANDS, unconfigured: VERIFY_CMD_UNCONFIGURED, noop: false, source: 'scaffold' };
 }
 
 function emptyState(extra = {}) {
@@ -223,6 +264,7 @@ function emptyState(extra = {}) {
     treeHash: null,
     releasedTreeHash: null,
     taskId: TASK_ID || null,
+    sessionId: SESSION_ID || null,
     iterations: [],
     tripped: false,
     trippedReason: null,
@@ -272,7 +314,7 @@ function normalizeFailureOutput(text) {
 
 function sigOf(cmd, out) {
   const tail = String(out || '').slice(-HASH_TAIL_BYTES);
-  const norm = (String(cmd || '').trim() + '::' + normalizeFailureOutput(tail).slice(0, 600));
+  const norm = String(cmd || '').trim() + '::' + normalizeFailureOutput(tail);
   return createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 16);
 }
 
@@ -417,14 +459,32 @@ function appendCircuitBreakerFailure(cmd, reason, attempts, sig, out) {
 
 if (RESET_BREAKER) {
   saveState(emptyState({ status: 'RESET', resetAt: new Date().toISOString() }));
+  if (!TASK_ID && !SESSION_ID && fs.existsSync(HARNESS_DIR)) {
+    for (const name of fs.readdirSync(HARNESS_DIR)) {
+      if (/^loop-state\\.s-[0-9a-f]+\\.json$/i.test(name)) {
+        fs.rmSync(path.join(HARNESS_DIR, name), { force: true });
+      }
+    }
+  }
   console.error('[HarnessKit] Circuit breaker reset and re-armed.');
   process.exit(0);
 }
 
 const HOOK_INPUT = await readHookStdin();
 const STOP_HOOK_ACTIVE = Boolean(HOOK_INPUT && HOOK_INPUT.stop_hook_active === true);
+if (!SESSION_ID && typeof HOOK_INPUT?.session_id === 'string' && HOOK_INPUT.session_id.trim()) {
+  SESSION_ID = HOOK_INPUT.session_id.trim();
+  STATE_PATH = resolveStatePath(TASK_ID, SESSION_ID);
+}
 
 const RUNTIME = resolveRuntimeCommands();
+if (RUNTIME.noop) {
+  console.error(
+    \`[HarnessKit VERIFY_CMD_IS_NOOP] .harness/verify.cmd contains a no-op stub (\${(RUNTIME.noopLines || []).join(', ') || 'empty'}).\\n\` +
+    'Replace it with a real test or typecheck command. Failing closed (exit 2).'
+  );
+  process.exit(2);
+}
 if (RUNTIME.unconfigured || !Array.isArray(RUNTIME.commands) || RUNTIME.commands.length === 0) {
   console.error(
     '[HarnessKit VERIFY_CMD_UNCONFIGURED] No test runner was auto-detected for this repo.\\n' +
@@ -781,15 +841,15 @@ export function mergeClaudeSettings(existingRaw = null, existingSettings = null)
 }
 
 function buildGraphJson(stack) {
-  const verifyCmd = stack.testCommand || stack.lintCommand || 'npm test';
+  const verifyCmd = resolvePrimaryVerifyCommand(stack) || 'node .harness/verify-loop.mjs --strict';
   return (
     JSON.stringify(
       {
         schemaVersion: '1.0.0',
         name: 'repo-delivery-graph',
         description:
-          'Anthropic Level 5-6 DAG execution graph with parallel workstreams, exit-code-2 verification loop, independent fresh-context evaluator, and human release gate.',
-        sharedState: ['.harness/features.json', '.harness/progress.md', '.harness/failure-log.jsonl'],
+          'Level 5-6 DAG execution graph with parallel workstreams, exit-code-2 verification loop, independent fresh-context evaluator, and human release gate.',
+        sharedState: ['.harness/features.json', '.harness/progress.md'],
         budgetPolicy: {
           maxLoopIterations: 8,
           maxSameErrorRetries: 3,
@@ -851,9 +911,10 @@ function buildGraphJson(stack) {
 }
 
 function buildInitScript(stack) {
+  const primaryCmd = resolvePrimaryVerifyCommand(stack);
   const lines = [
     '#!/usr/bin/env bash',
-    '# HarnessKit — Deterministic Session Boot Script (Anthropic Long-Running Agent Protocol)',
+    '# HarnessKit — Deterministic Session Boot Script',
     'set -euo pipefail',
     '',
     'echo "==> Git Status & Recent Commits"',
@@ -865,8 +926,8 @@ function buildInitScript(stack) {
     '',
     'echo "==> Baseline Verification"',
   ];
-  if (stack.testCommand) {
-    lines.push(stack.testCommand);
+  if (primaryCmd) {
+    lines.push(primaryCmd);
   } else {
     lines.push('echo "HarnessKit [VERIFY_CMD_UNCONFIGURED]: configure your test command in .harness/init.sh" >&2; exit 2');
   }
@@ -874,7 +935,7 @@ function buildInitScript(stack) {
 }
 
 function buildTeamBuilderAgentMd(stack) {
-  const verifyCmd = stack.testCommand || stack.lintCommand || 'npm test';
+  const verifyCmd = resolvePrimaryVerifyCommand(stack) || 'node .harness/verify-loop.mjs --strict';
   return `---
 name: builder
 description: Implements scoped features and regression tests, passing the deterministic verification loop before handoff.
@@ -1070,7 +1131,7 @@ function buildTeamFileSpecs(stack) {
                 id: 'feat-001',
                 title: 'Example: replace with your first verifiable deliverable',
                 passes: false,
-                verificationCommand: stack.testCommand || 'npm test',
+                verificationCommand: resolvePrimaryVerifyCommand(stack) || 'node .harness/verify-loop.mjs --strict',
               },
             ],
           },
@@ -1176,7 +1237,6 @@ export function quickstartRepo(repoDir, { dryRun = false, force = false } = {}) 
       '.harness/operator.local.json',
       '.harness/.loop-state.json',
       '.harness/loop-state.*.json',
-      '.harness/hud-snapshot.json',
     ],
     { dryRun }
   );
@@ -1198,6 +1258,8 @@ export function quickstartRepo(repoDir, { dryRun = false, force = false } = {}) 
     warnings,
     ...(settingsOutcome.backupRel ? { settingsBackup: settingsOutcome.backupRel } : {}),
     before: {
+      enforcedCount: before.enforced.length,
+      missingCount: before.missing.length,
       maturityLevel: before.maturityLevel,
       maturityLabel: before.maturityLabel,
       score: before.score,
@@ -1205,29 +1267,32 @@ export function quickstartRepo(repoDir, { dryRun = false, force = false } = {}) 
     },
     after: after
       ? {
+          enforcedCount: after.enforced.length,
+          missingCount: after.missing.length,
           maturityLevel: after.maturityLevel,
           maturityLabel: after.maturityLabel,
           score: after.score,
           ruleTrapCount: after.ruleTraps.length,
         }
       : null,
-    nextStep: 'When your team is ready for parallel Builder/Reviewer workflows, run `harnesskit upgrade --tier team`.',
+    nextStep: 'Run `harnesskit prove .` to verify your installed guards locally, or `harnesskit upgrade --tier team` when you need a multi-agent DAG graph.',
   };
 }
 
 export function formatQuickstartSummary(res) {
   const stackName = res.stack.languages.length ? res.stack.languages.join(', ') : 'generic';
-  const testDesc = res.stack.testCommand || res.stack.lintCommand || 'no test command detected yet (fail-closed sentinel installed)';
+  const testDesc =
+    resolvePrimaryVerifyCommand(res.stack) || 'no test command detected yet (fail-closed sentinel installed)';
   const lines = [
     `HarnessKit 60-Second Quickstart (${res.dryRun ? 'DRY RUN' : 'Starter Pack Ready'})`,
     ``,
     `1. Detected: ${stackName} project (${testDesc}). Found ${res.before.ruleTrapCount} unprotected rule(s) in instruction files.`,
-    `2. Protected: Blocked .env/secret reads & destructive git/shell commands, wired an automatic test loop that stops after 3 identical errors or 8 retries, added a session progress ledger, and gitignored optional personal preferences (.harness/operator.local.json).`,
+    `2. Protected: Blocked .env/secret reads, self-tampering on harness files, and destructive git/shell commands; wired an automatic test loop that stops after 3 identical errors or 8 retries; added a session progress ledger; and gitignored optional personal preferences (.harness/operator.local.json).`,
   ];
 
   if (res.after) {
     lines.push(
-      `3. Result: Level ${res.before.maturityLevel} (${res.before.score}/100) -> Level ${res.after.maturityLevel} (${res.after.score}/100) | Unprotected traps: ${res.before.ruleTrapCount} -> ${res.after.ruleTrapCount}.`
+      `3. Result: Enforced ${res.before.enforcedCount} -> ${res.after.enforcedCount} | Unprotected traps: ${res.before.ruleTrapCount} -> ${res.after.ruleTrapCount}.`
     );
   } else {
     lines.push(`3. Preview: Would write ${res.written.length} starter file(s): ${res.written.join(', ')}.`);
@@ -1240,20 +1305,11 @@ export function formatQuickstartSummary(res) {
     }
   }
 
-  lines.push(
-    ``,
-    `Next step: ${res.nextStep}`,
-    ``,
-    `Visual HUD — View Your Private Repo in 30 Seconds (Zero-Egress Taskbar PWA):`,
-    `  Open: https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/`,
-    `  - Option 1 (Easiest — Local Laptop): Open HarnessKit HUD in Chrome/Edge -> click "Install App" (pins to taskbar) -> click "Pick Local Folder" (zero cloud, live 3s refresh).`,
-    `  - Option 2 (Remote VM / No Tokens): Run \`harnesskit snapshot\` -> drag \`.harness/hud-snapshot.json\` into the HUD's "Import Snapshot" button (gitignored by default).`,
-    `  - Option 3 (GitHub Live Sync): Enter \`owner/repo\` in the HUD (public = no token; private = browser-local read-only GitHub PAT, never leaves your browser).`
-  );
+  lines.push(``, `Next step: ${res.nextStep}`);
   return lines.join('\n') + '\n';
 }
 
-export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRun = false, force = false } = {}) {
+export function upgradeRepo(repoDir, { tier = 'team', dryRun = false, force = false } = {}) {
   const normalizedTier = String(tier || '').trim().toLowerCase();
   if (!VALID_TIERS.includes(normalizedTier)) {
     throw new Error(`Invalid tier "${tier}". Must be one of: ${VALID_TIERS.join(', ')}`);
@@ -1274,7 +1330,7 @@ export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRu
   const skipped = [];
   const warnings = [];
 
-  // Ensure Starter (L4) files exist without clobbering customized files
+  // Ensure Starter files exist without clobbering customized files
   const { specs: starterSpecs, settingsOutcome } = buildStarterFileSpecs(absDir, stack, { dryRun });
   const starterRes = writeFileSpecs(absDir, starterSpecs, { dryRun, force });
   written.push(...starterRes.written);
@@ -1290,42 +1346,19 @@ export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRu
       '.harness/operator.local.json',
       '.harness/.loop-state.json',
       '.harness/loop-state.*.json',
-      '.harness/hud-snapshot.json',
     ],
     { dryRun }
   );
   if (gi.updated) written.push(gi.rel);
   else skipped.push(gi.rel);
 
-  // Add Team (L6) files without clobbering existing customized files
+  // Add Team files without clobbering existing customized files
   const teamRes = writeFileSpecs(absDir, buildTeamFileSpecs(stack), { dryRun, force });
   written.push(...teamRes.written);
   skipped.push(...teamRes.skipped);
 
-  let nextStep =
-    'When your organization is ready for isolated department sub-agents and failure tracking, run `harnesskit upgrade --tier org`.';
-
-  if (normalizedTier === 'org') {
-    const orgBase = writeFileSpecs(
-      absDir,
-      [{ rel: '.harness/failure-log.jsonl', content: '' }],
-      { dryRun, force }
-    );
-    written.push(...orgBase.written);
-    skipped.push(...orgBase.skipped);
-
-    const subRes = scaffoldSubharnesses(absDir, {
-      departments: departments && departments.length > 0 ? departments : undefined,
-      preset,
-      dryRun,
-      force,
-    });
-    written.push(...subRes.written);
-    skipped.push(...subRes.skipped);
-
-    nextStep =
-      'Repository is promoted to Level 7 Org tier. Delegate tasks to .claude/agents/<dept>.md and log real outcomes via `harnesskit subharness log`.';
-  }
+  const nextStep =
+    'Team tier active (DAG graph, init.sh, features.json, Builder & read-only Reviewer agents). Run `harnesskit prove .` and `harnesskit graph .harness/graph.json --strict-gates`.';
 
   const after = dryRun ? null : auditRepo(absDir);
 
@@ -1339,12 +1372,16 @@ export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRu
     warnings,
     ...(settingsOutcome.backupRel ? { settingsBackup: settingsOutcome.backupRel } : {}),
     before: {
+      enforcedCount: before.enforced.length,
+      missingCount: before.missing.length,
       maturityLevel: before.maturityLevel,
       maturityLabel: before.maturityLabel,
       score: before.score,
     },
     after: after
       ? {
+          enforcedCount: after.enforced.length,
+          missingCount: after.missing.length,
           maturityLevel: after.maturityLevel,
           maturityLabel: after.maturityLabel,
           score: after.score,
@@ -1357,17 +1394,13 @@ export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRu
 
 export function scaffoldRepo(
   repoDir,
-  { tier = null, minimal = false, preset = null, dryRun = false, force = false } = {}
+  { tier = null, minimal = false, dryRun = false, force = false } = {}
 ) {
   if (minimal) {
     return minimalRepo(repoDir, { dryRun, force });
   }
-  const normalizedPreset = preset ? String(preset).trim().toLowerCase() : null;
-  if (normalizedPreset === 'flywheel-org' || normalizedPreset === 'c-suite') {
-    return upgradeRepo(repoDir, { tier: 'org', preset: normalizedPreset, dryRun, force });
-  }
   if (tier) {
-    return upgradeRepo(repoDir, { tier, preset: normalizedPreset || undefined, dryRun, force });
+    return upgradeRepo(repoDir, { tier, dryRun, force });
   }
 
   const absDir = path.resolve(repoDir);
@@ -1403,7 +1436,7 @@ export function scaffoldRepo(
                 id: 'feat-001',
                 title: 'Example: replace with your first verifiable deliverable',
                 passes: false,
-                verificationCommand: stack.testCommand || 'npm test',
+                verificationCommand: resolvePrimaryVerifyCommand(stack) || 'node .harness/verify-loop.mjs --strict',
               },
             ],
           },
@@ -1417,16 +1450,12 @@ export function scaffoldRepo(
         `# Agent Session Progress Ledger\n\n` +
         `> Append one concise handoff entry at the end of every agent session so the next context window starts cleanly.\n\n` +
         `## Session 0 — Harness Initialized\n` +
-        `- Initialized Level 7 HarnessKit scaffolding (deny walls, exit-code-2 Stop hook, DAG graph, failure ledger).\n`,
+        `- Initialized HarnessKit scaffolding (deny walls, exit-code-2 Stop hook, DAG graph, session handoff).\n`,
     },
     {
       rel: '.harness/init.sh',
       content: buildInitScript(stack),
       executable: true,
-    },
-    {
-      rel: '.harness/failure-log.jsonl',
-      content: '',
     }
   );
 
@@ -1448,7 +1477,6 @@ export function scaffoldRepo(
       '.harness/operator.local.json',
       '.harness/.loop-state.json',
       '.harness/loop-state.*.json',
-      '.harness/hud-snapshot.json',
     ],
     { dryRun }
   );

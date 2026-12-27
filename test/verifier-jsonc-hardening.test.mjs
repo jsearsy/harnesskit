@@ -412,11 +412,11 @@ test('Bug #4: six hollow stub files score < 25/100 (FAIL), unrecognized repo ins
     fs.rmSync(runnersDir, { recursive: true, force: true });
   }
 
-  // 4. Optional parent monorepo self-audit (when running inside a Level-7 host workspace)
-  if (fs.existsSync(path.join(PROJECT_ROOT, '.harness', 'subharnesses'))) {
-    const selfReport = auditRepo(PROJECT_ROOT);
-    assert.equal(selfReport.score, 100, `Expected host workspace to score 100/100, got ${selfReport.score}/100`);
-    assert.equal(selfReport.maturityLevel, 7);
+  // 4. Optional parent monorepo self-audit (when running inside a host workspace with graph.json)
+  if (fs.existsSync(path.join(PROJECT_ROOT, '.harness', 'graph.json'))) {
+    const selfReport = auditRepo(PROJECT_ROOT, { strictGates: true });
+    assert.equal(selfReport.strictGatesValid, true);
+    assert.ok(selfReport.enforced.length >= 3, `Expected >= 3 enforced guardrails, got ${selfReport.enforced.length}`);
   }
 });
 

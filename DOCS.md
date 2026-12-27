@@ -11,4 +11,4 @@
 - **`harness-loop-graph-architect`**: Teaches Levels 0–7 Harness Engineering, Loop Engineering, and Graph Engineering patterns.
 
 ## Full Local CLI & Stdio MCP Server (Repo Root)
-See [`README.md`](README.md) for running `harnesskit audit`, `harnesskit init`, `harnesskit graph`, `harnesskit log-failure`, and `harnesskit mcp` locally with zero external dependencies.
+See [`README.md`](README.md) for running `harnesskit audit`, `harnesskit prove`, `harnesskit init`, `harnesskit verify-hook`, `harnesskit graph`, and `harnesskit mcp` locally with zero external dependencies.

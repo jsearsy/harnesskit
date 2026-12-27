@@ -10,9 +10,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFailureRecord, sanitizeFailureText } from './failure-loop.mjs';
 
 export const FAILURE_LAYERS = ['prompt', 'context', 'harness', 'loop', 'graph'];
+export const HASH_TAIL_BYTES = 65536;
 
 const TREE_IGNORE_DIRS = new Set([
   '.git',
@@ -57,7 +57,8 @@ export function normalizeFailureOutput(text) {
 }
 
 function normalizeErrorSignature(text) {
-  return normalizeFailureOutput(text).slice(0, 600);
+  const tail = String(text || '').slice(-HASH_TAIL_BYTES);
+  return normalizeFailureOutput(tail);
 }
 
 export function hashFailure(command, output) {
@@ -182,9 +183,22 @@ export function sanitizeTaskId(taskId) {
     .slice(0, 64);
 }
 
-export function resolveLoopStatePath(repoDir, taskId = null) {
+export function hashSessionId(sessionId) {
+  const raw = String(sessionId || '').trim();
+  if (!raw) return '';
+  return createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 10);
+}
+
+export function resolveLoopStatePath(repoDir, taskId = null, sessionId = null) {
   const harnessDir = path.join(path.resolve(repoDir || process.cwd()), '.harness');
   const safeId = sanitizeTaskId(taskId);
+  const sessHash = hashSessionId(sessionId);
+  if (safeId && sessHash) {
+    return path.join(harnessDir, `loop-state.${safeId}.s-${sessHash}.json`);
+  }
+  if (sessHash) {
+    return path.join(harnessDir, `loop-state.s-${sessHash}.json`);
+  }
   return safeId
     ? path.join(harnessDir, `loop-state.${safeId}.json`)
     : path.join(harnessDir, '.loop-state.json');
@@ -196,7 +210,9 @@ function emptyState(extra = {}) {
     exitReason: null,
     fingerprint: null,
     treeHash: null,
+    releasedTreeHash: null,
     taskId: null,
+    sessionId: null,
     iterations: [],
     tripped: false,
     trippedReason: null,
@@ -212,11 +228,20 @@ function emptyState(extra = {}) {
 /**
  * Explicitly reset and re-arm the verification loop circuit breaker.
  */
-export function resetLoopBreaker(repoDir, { taskId = null, nowIso = new Date().toISOString() } = {}) {
+export function resetLoopBreaker(
+  repoDir,
+  { taskId = null, sessionId = null, nowIso = new Date().toISOString() } = {}
+) {
   const safeId = sanitizeTaskId(taskId);
-  const statePath = resolveLoopStatePath(repoDir, safeId);
+  const cleanSession = String(sessionId || '').trim() || null;
+  const statePath = resolveLoopStatePath(repoDir, safeId, cleanSession);
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  const next = emptyState({ status: 'RESET', resetAt: nowIso, taskId: safeId || null });
+  const next = emptyState({
+    status: 'RESET',
+    resetAt: nowIso,
+    taskId: safeId || null,
+    sessionId: cleanSession,
+  });
   fs.writeFileSync(statePath, JSON.stringify(next, null, 2) + '\n');
   return {
     status: 'reset',
@@ -224,6 +249,7 @@ export function resetLoopBreaker(repoDir, { taskId = null, nowIso = new Date().t
     circuitBreakerTripped: false,
     exitCode: 0,
     taskId: safeId || null,
+    sessionId: cleanSession,
     statePath,
     message: 'Circuit breaker reset and re-armed.',
   };
@@ -249,9 +275,9 @@ export function recordLoopIteration(
     output = '',
     maxIterations = 8,
     maxSameError = 3,
-    logFailure = null,
     treeHash = null,
     taskId = null,
+    sessionId = null,
     strict = false,
     mode = null,
     resetBreaker = false,
@@ -259,28 +285,28 @@ export function recordLoopIteration(
   } = {}
 ) {
   const safeId = sanitizeTaskId(taskId || process.env.HARNESS_TASK_ID || '');
+  const cleanSession = String(sessionId || '').trim() || null;
   const isStrict = Boolean(strict || mode === 'strict');
 
   if (resetBreaker) {
-    return resetLoopBreaker(repoDir, { taskId: safeId, nowIso });
+    return resetLoopBreaker(repoDir, { taskId: safeId, sessionId: cleanSession, nowIso });
   }
 
   const harnessDir = path.join(path.resolve(repoDir), '.harness');
-  const hadHarnessDir = fs.existsSync(harnessDir);
   fs.mkdirSync(harnessDir, { recursive: true });
-  const statePath = resolveLoopStatePath(repoDir, safeId);
+  const statePath = resolveLoopStatePath(repoDir, safeId, cleanSession);
 
-  let state = emptyState({ taskId: safeId || null });
+  let state = emptyState({ taskId: safeId || null, sessionId: cleanSession });
   if (fs.existsSync(statePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
       state = {
-        ...emptyState({ taskId: safeId || null }),
+        ...emptyState({ taskId: safeId || null, sessionId: cleanSession }),
         ...(parsed && typeof parsed === 'object' ? parsed : {}),
         iterations: Array.isArray(parsed?.iterations) ? parsed.iterations : [],
       };
     } catch {
-      state = emptyState({ taskId: safeId || null });
+      state = emptyState({ taskId: safeId || null, sessionId: cleanSession });
     }
   }
 
@@ -428,34 +454,13 @@ export function recordLoopIteration(
     sigs[sigs.length - 2] === sigs[sigs.length - 4] &&
     sigs[sigs.length - 1] !== sigs[sigs.length - 2];
 
-  const shouldLogFailure = logFailure === true || (logFailure !== false && hadHarnessDir);
-
-  function autoLogBreaker(reason) {
-    if (!shouldLogFailure) return null;
-    try {
-      const safeCmd = sanitizeFailureText(String(command || 'verify')).slice(0, 120);
-      const safeExcerpt = sanitizeFailureText(normalizeErrorSignature(output)).slice(0, 200);
-      const logged = appendFailureRecord(repoDir, {
-        ts: nowIso,
-        category: 'loop-breaker',
-        layer: 'loop',
-        issue: `Verify loop circuit-breaker tripped (${reason}) on "${safeCmd}" (attempts=${total}, sig=${sig}): ${safeExcerpt}`,
-        fix: '',
-        status: 'open',
-        promotedRuleId: null,
-      });
-      return logged.record.id;
-    } catch {
-      return null;
-    }
-  }
-
   function tripBreaker(status, reason, detailMsg) {
     state.status = 'FAILED_BREAKER_TRIPPED';
     state.exitReason = reason;
     state.fingerprint = sig;
     state.treeHash = currentTreeHash;
     state.taskId = safeId || null;
+    state.sessionId = cleanSession;
     state.tripped = true;
     state.trippedReason = status;
     state.trippedAt = nowIso;
@@ -464,7 +469,6 @@ export function recordLoopIteration(
     state.trippedTreeHash = currentTreeHash;
     state.escalationEmitted = !isStrict;
     fs.writeFileSync(statePath, JSON.stringify(state, null, 2) + '\n');
-    const failureRecordId = autoLogBreaker(reason);
     return {
       status,
       stateStatus: 'FAILED_BREAKER_TRIPPED',
@@ -479,10 +483,10 @@ export function recordLoopIteration(
       trippedTreeHash: currentTreeHash,
       treeHash: currentTreeHash,
       taskId: safeId || null,
+      sessionId: cleanSession,
       statePath,
       consecutiveSame,
       totalIterations: total,
-      ...(failureRecordId ? { failureRecordId } : {}),
       message: detailMsg,
     };
   }

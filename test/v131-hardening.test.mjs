@@ -174,10 +174,9 @@ test('v1.3.1 Fix #3: Zero unscoped package-runner references, read-only default 
   assert.doesNotMatch(skill, /Anthropic Harness/i);
   assert.match(skill, /harness_audit_repo/);
   assert.match(skill, /harness_validate_graph/);
-  assert.match(skill, /harness_validate_subharnesses/);
-  assert.match(skill, /harness_export_snapshot/);
+  assert.match(skill, /harness_prove_guards/);
   assert.match(skill, /--allow-writes/);
-  assert.match(skill, /node bin\/harnesskit\.mjs/);
+  assert.match(skill, /\$\{CLAUDE_PLUGIN_ROOT\}\/bin\/harnesskit\.mjs/);
 
   const auditTool = TOOLS.find((t) => t.name === 'harness_audit_repo');
   assert.ok(auditTool);
@@ -359,8 +358,13 @@ test('v1.3.1 Fix #6: Deny rules close all force-push / rm / .env gaps while expl
     'Read(.env.local)',
     'Edit(.env)',
     'Edit(.env.production)',
-    'Write(.env)',
-    'Write(.env.local)',
+    'Edit(.harness/verify.cmd)',
+    'Edit(.harness/verify-loop.mjs)',
+    'Edit(.claude/settings.json)',
+    'git -C . push --force',
+    'git push origin +main',
+    'rm -r -f dist',
+    'git clean -xdf',
   ];
 
   for (const probe of mustBlock) {
@@ -399,17 +403,18 @@ test('v1.3.1 Fix #7: Honest scoring blocks empty/stub-test repos from Level 7 10
   assert.equal(isNoopShellCommand('node --test'), false);
   assert.equal(isNoopShellCommand('bash products/verify_all.sh'), false);
 
-  // 2. Empty folder with stub test (`node -e "process.exit(0)"`) + full org scaffold MUST NOT hit 100/100 Level 7
+  // 2. Empty folder with stub test (`node -e "process.exit(0)"`) + full team scaffold MUST NOT hit 100/100 or pass enforced verification
   const stubDir = makeTempDir('v131-fix7-stub-');
   try {
     fs.writeFileSync(
       path.join(stubDir, 'package.json'),
       JSON.stringify({ name: 'empty-stub', scripts: { test: 'node -e "process.exit(0)"' } })
     );
-    upgradeRepo(stubDir, { tier: 'org' });
+    upgradeRepo(stubDir, { tier: 'team' });
     const stubAudit = auditRepo(stubDir);
     assert.ok(stubAudit.score <= 55, `Stub-test empty repo must score <= 55, got ${stubAudit.score}`);
     assert.ok(stubAudit.maturityLevel <= 4, `Stub-test empty repo must be <= L4, got L${stubAudit.maturityLevel}`);
+    assert.equal(stubAudit.enforced.includes('stop_hook_verification'), false);
   } finally {
     fs.rmSync(stubDir, { recursive: true, force: true });
   }
@@ -737,7 +742,7 @@ test('v1.3.1 Fix #11 & #12: MCP protocolVersion negotiation, read-only MCPB mani
     const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
     const toolNames = manifest.tools.map((t) => t.name).sort();
     assert.deepEqual(toolNames, [...READ_ONLY_TOOL_NAMES].sort());
-    assert.equal(manifest.tools.length, 4);
+    assert.equal(manifest.tools.length, 3);
     assert.equal(toolNames.includes('harness_scaffold_repo'), false);
     assert.equal(toolNames.includes('harness_quickstart_repo'), false);
   } finally {
