@@ -66,4 +66,4 @@ jobs:
       - name: Authenticate via GitHub OIDC and publish
         run: |
           mcp-publisher login github-oidc
-          mcp-publisher publish
+          mcp-publisher publish --skip-existing
