@@ -71,28 +71,28 @@ Start with 2 plain, reversible files tailored to your existing repo: no framewor
 <details>
 <summary><strong>Turns wishful instructions into real deny walls.</strong></summary>
 
-Merges `.env*` secret blocks and destructive-command rules directly into `.claude/settings.json` with a JSONC-safe merger and automatic backup, keeping every comment and existing rule intact.
+Merges `.env*` secret blocks and destructive-command rules directly into `.claude/settings.json` with a comment-preserving JSONC merger and automatic `.claude/settings.json.bak` backup, keeping every comment and existing rule intact while explicitly allowing `git push --force-with-lease`.
 
 </details>
 
 <details>
 <summary><strong>Wraps your test command in a circuit breaker that doesn't lie to CI.</strong></summary>
 
-Scaffolds `.harness/verify-loop.mjs` for your stack (`npm test`, `pytest`, `cargo test`, or any `HARNESS_VERIFY_CMD` / `.harness/verify.cmd`). Strips volatile output (ANSI codes, timestamps, durations, hex addresses, `/tmp` paths) before hashing failures so `3×` stalls and `A → B → A → B` oscillations trip fast, stay isolated per task/worktree, and always exit non-zero in CI.
+Scaffolds `.harness/verify-loop.mjs` for your stack (`npm test`, `pytest`, `cargo test`, or any `HARNESS_VERIFY_CMD` / `.harness/verify.cmd`), invoked via `$CLAUDE_PROJECT_DIR` so nested subdirectories never bypass the Stop hook. Strips volatile output (ANSI codes, timestamps, durations, hex addresses, `/tmp` paths) before hashing the last 64 KB of failure output, uses a 32 MB output buffer with distinct `TIMEOUT` / `OUTPUT_OVERFLOW` / `MISSING_EXECUTABLE` / `NONZERO_EXIT` reporting, isolates state per task/worktree, and always exits non-zero in CI.
 
 </details>
 
 <details>
 <summary><strong>Enforces dependency order and independent review gates.</strong></summary>
 
-`graph` catches cycles, duplicate IDs, and missing dependencies, prints parallel execution waves + Mermaid diagrams, and (`--strict-gates`) exits `1` if any deliverable skips an independent `evaluator` and approval `gate`.
+`graph` catches cycles, duplicate IDs, and missing dependencies, prints parallel execution waves + Mermaid diagrams, and (`--strict-gates`) exits `1` if any producing branch skips a distinct downstream `evaluator` followed by a distinct `gate` / `human_gate`, or leaves an `onFail` edge without a finite `maxRetries` cap.
 
 </details>
 
 <details>
-<summary><strong>Diagnoses your repo honestly before changing a byte.</strong></summary>
+<summary><strong>Diagnoses your repo honestly before changing a byte, then proves guards live.</strong></summary>
 
-`audit` separates *configured* guardrails from *verified* execution evidence and catches unguarded rules hiding in `CLAUDE.md`, `**/CONTEXT.md`, or `.agents/rules/*.md`:
+`audit` separates *configured* guardrails from *verified* runtime evidence (requiring non-noop tests and real runtime checks/delivered outcomes before unlocking Levels 5-7) and catches unguarded rules hiding in `CLAUDE.md`, `**/CONTEXT.md`, or `.agents/rules/*.md`. Run `prove` to actively test deny rules, `$CLAUDE_PROJECT_DIR` subfolder resolution, and fail-closed verification without mutating source files:
 
 ```text
 Stack: javascript (npm test) | Configured: 1 | Verified: 1 | Unverified: 0 | Rule traps: 2 | Warnings: 0
@@ -125,7 +125,8 @@ Start with 2 files and stop there, or layer up only when your workflow calls for
 | Goal | Command | Files touched | Reversible |
 | --- | --- | ---: | --- |
 | See what's unguarded (Configured vs. Verified) | `node bin/harnesskit.mjs audit <dir> --json` | `0` | N/A |
-| Bare minimum: deny walls + strict test loop | `node bin/harnesskit.mjs init <dir> --minimal` | `2` | Delete 2 files (backup kept) |
+| Actively prove installed guards live | `node bin/harnesskit.mjs prove <dir> --json` | `0` | N/A |
+| Bare minimum: deny walls + strict test loop | `node bin/harnesskit.mjs init <dir> --minimal` | `2` | Delete 2 files (`.bak` kept) |
 | Starter harness (+ progress handoff + `.gitignore`) | `node bin/harnesskit.mjs quickstart <dir>` | `5` | Preview first via `--dry-run` |
 | Validate a multi-agent DAG + waves + Mermaid | `node bin/harnesskit.mjs graph <file> --strict-gates --json` | `0` | N/A |
 | Team harness (+ DAG + read-only reviewer agent) | `node bin/harnesskit.mjs upgrade <dir> --tier team` | `+5` | Never overwrites customized files |
@@ -133,12 +134,15 @@ Start with 2 files and stop there, or layer up only when your workflow calls for
 
 ## Core Building Blocks
 
-### 1. Audit & Minimal Scaffold (`audit`, `init --minimal`)
+### 1. Audit, Prove & Minimal Scaffold (`audit`, `prove`, `init --minimal`)
 
 ```bash
-# Human summary or strict JSON report
+# Human summary or strict JSON report (--strict-gates exits 1 on DAG gate violations)
 node bin/harnesskit.mjs audit /path/to/repo --summary
 node bin/harnesskit.mjs audit /path/to/repo --strict-gates --json
+
+# Actively test deny rules, $CLAUDE_PROJECT_DIR subfolder resolution & fail-closed verifier
+node bin/harnesskit.mjs prove /path/to/repo
 
 # Install only .claude/settings.json deny walls + .harness/verify-loop.mjs
 node bin/harnesskit.mjs init /path/to/repo --minimal
@@ -146,9 +150,9 @@ node bin/harnesskit.mjs init /path/to/repo --minimal
 
 ### 2. Circuit-Broken Verification Loop (`.harness/verify-loop.mjs`)
 
-- **Strict CI / pre-push (`--strict`, default):** Always exits non-zero on failure, unconfigured test command, timeout, or tripped breaker, making it safe for CI and git hooks.
-- **Claude Stop-hook adapter (`--claude-stop-adapter`):** Isolates per-task state (`.harness/loop-state.<taskId>.json`), persists `FAILED_BREAKER_TRIPPED`, and emits Claude's single bounded stop-release only in adapter mode.
-- **Custom command override:** Set `HARNESS_VERIFY_CMD` or write `.harness/verify.cmd`. If no test runner is detected, it fails closed instead of silently passing.
+- **Strict CI / pre-push (`--strict`, default):** Always exits non-zero on failure, unconfigured test command, `TIMEOUT`, `OUTPUT_OVERFLOW`, `MISSING_EXECUTABLE`, or tripped breaker, making it safe for CI and git hooks.
+- **Claude Stop-hook adapter (`--claude-stop-adapter`):** Invoked via `node "${CLAUDE_PROJECT_DIR:-.}/.harness/verify-loop.mjs" --claude-stop-adapter`, parses `stop_hook_active` from stdin, isolates per-task state (`.harness/loop-state.<taskId>.json`), persists `FAILED_BREAKER_TRIPPED` / `releasedTreeHash`, prints `{ continue: true, systemMessage }` JSON on stdout, and stays released until repo files (or `HARNESS_VERIFY_CMD`) change or `--reset-breaker` is run.
+- **Custom command & timeout override:** Set `HARNESS_VERIFY_CMD` / `.harness/verify.cmd` and `HARNESS_VERIFY_TIMEOUT_MS` (default `300000` ms, `32 MB` output buffer). If no real test runner is detected, it fails closed instead of silently passing.
 
 ```bash
 # Strict CI / pre-push (default)
@@ -188,10 +192,11 @@ node bin/harnesskit.mjs snapshot /path/to/repo --stdout --json
 
 | Command | `0` | `1` | `2` |
 | --- | --- | --- | --- |
-| `verify-loop.mjs --strict` | Tests passed (or `--reset-breaker`) | Breaker tripped (stalled, oscillating, max retries, timeout) | Verification failed or test command unconfigured |
-| `verify-loop.mjs --claude-stop-adapter` | Passed, or single bounded breaker release (check `status` in `loop-state.<id>.json`) | Fatal/config error | Retry requested, unconfigured command, or already-tripped re-run |
-| `graph <file> --strict-gates` | Acyclic + all terminal nodes gated | Cycle, duplicate ID, missing dep, or ungated terminal node | N/A |
-| `audit` / `init --dry-run` | Valid execution (inspect JSON payload) | Invalid args or parse error | N/A |
+| `verify-loop.mjs --strict` | Tests passed (or `--reset-breaker`) | Breaker tripped (`FAILED_BREAKER_TRIPPED`, `TIMEOUT`, `OUTPUT_OVERFLOW`) | Verification failed (`NONZERO_EXIT`, `MISSING_EXECUTABLE`) or unconfigured |
+| `verify-loop.mjs --claude-stop-adapter` | Passed, or paused with `{ continue: true, systemMessage }` on stdout while tree unchanged | Fatal/config error | Retry requested, unconfigured command, or re-armed failure after file edit |
+| `prove [dir]` | All active guard proofs passed | Any deny rule, subfolder hook, or fail-closed proof failed | N/A |
+| `graph <file> --strict-gates` | Acyclic + strict Work -> Evaluator -> Gate ordering across all inputs | Cycle, duplicate ID, missing dep, role/order violation, or unbounded `onFail` | N/A |
+| `audit [dir] [--strict-gates]` | Valid execution (or strict gates passed) | Invalid args, parse error, or `--strict-gates` violation | N/A |
 
 ## What HarnessKit Does NOT Do
 

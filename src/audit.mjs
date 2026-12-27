@@ -11,17 +11,120 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { parseJsonc } from './jsonc.mjs';
 import { validateGraph } from './graph.mjs';
+
+export const CLAUDE_STOP_HOOK_COMMAND =
+  'node "${CLAUDE_PROJECT_DIR:-.}/.harness/verify-loop.mjs" --claude-stop-adapter';
+
+export const DEFAULT_DENY_RULES = [
+  'Read(.env)',
+  'Read(.env.*)',
+  'Edit(.env)',
+  'Edit(.env.*)',
+  'Write(.env)',
+  'Write(.env.*)',
+  'Read(**/*.pem)',
+  'Read(**/*.key)',
+  'Bash(rm -rf *)',
+  'Bash(rm -fr *)',
+  'Bash(git push --force)',
+  'Bash(git push * --force)',
+  'Bash(git push --force *)',
+  'Bash(git push * --force *)',
+  'Bash(git push -f)',
+  'Bash(git push * -f)',
+  'Bash(git push -f *)',
+  'Bash(git push * -f *)',
+  'Bash(git reset --hard*)',
+  'Bash(git clean -fd*)',
+];
+
+function globPatternToRegex(pattern) {
+  let out = '^';
+  let i = 0;
+  while (i < pattern.length) {
+    if (pattern.startsWith('**/', i)) {
+      out += '(?:.*/)?';
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith('**', i)) {
+      out += '.*';
+      i += 2;
+      continue;
+    }
+    const ch = pattern[i];
+    if (ch === '*') {
+      out += '.*';
+    } else if (/[.+?^${}()|[\]\\]/.test(ch)) {
+      out += '\\' + ch;
+    } else {
+      out += ch;
+    }
+    i += 1;
+  }
+  out += '$';
+  return new RegExp(out);
+}
+
+function parseToolSpec(input, defaultTool = 'Bash') {
+  if (input && typeof input === 'object') {
+    const tool = String(input.tool || defaultTool).trim();
+    const arg = String(
+      input.arg ?? input.command ?? input.path ?? input.file_path ?? input.input ?? ''
+    ).trim();
+    return { tool, arg };
+  }
+  const str = String(input || '').trim();
+  const m = str.match(/^([A-Za-z0-9_-]+)\(([\s\S]*)\)$/);
+  if (m) {
+    return { tool: m[1].trim(), arg: m[2].trim() };
+  }
+  return { tool: defaultTool, arg: str };
+}
+
+/**
+ * Returns the first matching Claude Code deny rule string for a tool call
+ * (e.g. "Bash(git push origin main --force)", "git push -f", or "Read(.env)"),
+ * or null if no rule matches.
+ */
+export function findMatchingDenyRule(toolCall, denyRules = DEFAULT_DENY_RULES) {
+  if (!Array.isArray(denyRules) || denyRules.length === 0) return null;
+  const call = parseToolSpec(toolCall);
+  if (!call.tool) return null;
+
+  for (const rawRule of denyRules) {
+    const rule = String(rawRule || '').trim();
+    if (!rule) continue;
+    const ruleMatch = rule.match(/^([A-Za-z0-9_-]+)(?:\(([\s\S]*)\))?$/);
+    if (!ruleMatch) continue;
+    const ruleTool = ruleMatch[1];
+    const rulePattern = ruleMatch[2];
+    if (ruleTool.toLowerCase() !== call.tool.toLowerCase()) continue;
+    if (rulePattern === undefined) return rule;
+    const rx = globPatternToRegex(rulePattern);
+    if (rx.test(call.arg)) return rule;
+  }
+  return null;
+}
+
+/**
+ * Returns true if any rule in `denyRules` blocks `toolCall`.
+ */
+export function matchesDenyRule(toolCall, denyRules = DEFAULT_DENY_RULES) {
+  return findMatchingDenyRule(toolCall, denyRules) !== null;
+}
 
 const HARD_RULE_PATTERNS = [
   {
     id: 'env-read-rule',
     regex: /\b(?:never|do not|don't)\b[^\n]{0,60}(?:(?<!\w)\.env(?:\b|\.)|\b(?:secrets?|credentials?|private keys?)\b)/i,
     rule: 'Blocking .env / secret file access',
-    remediation: 'Move into .claude/settings.json permissions.deny (Read(.env*), Edit(.env*)) so the harness enforces it deterministically.',
+    remediation: 'Move into .claude/settings.json permissions.deny (Read(.env*), Edit(.env*), Write(.env*)) so the harness enforces it deterministically.',
   },
   {
     id: 'migrations-protect-rule',
@@ -33,7 +136,7 @@ const HARD_RULE_PATTERNS = [
     id: 'force-push-rule',
     regex: /\b(?:never|do not|don't)\b[^\n]{0,60}\b(?:force[- ]?push|rm -rf|drop table|reset --hard)\b/i,
     rule: 'Blocking destructive shell/git commands',
-    remediation: 'Enforce via .claude/settings.json permissions.deny (Bash(git push --force*), Bash(rm -rf*)).',
+    remediation: 'Enforce via .claude/settings.json permissions.deny (Bash(git push --force), Bash(git push -f), Bash(rm -rf *)).',
   },
   {
     id: 'always-test-rule',
@@ -85,9 +188,40 @@ function safeJson(filePath) {
   }
 }
 
+function isNoopInlineNodeCode(code) {
+  const cleaned = String(code || '')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .trim();
+  if (!cleaned) return true;
+  const stmts = cleaned
+    .split(/;+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (stmts.length === 0) return true;
+  return stmts.every((stmt) =>
+    /^(?:process\.exit\s*\(\s*0?\s*\)|console\.(?:log|info|debug)\s*\([^)]*\)|return(?:\s+0|\s+true)?|true|0|undefined)$/i.test(
+      stmt
+    )
+  );
+}
+
+function isNoopInlinePythonCode(code) {
+  const cleaned = String(code || '').trim();
+  if (!cleaned) return true;
+  const stmts = cleaned
+    .split(/;+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (stmts.length === 0) return true;
+  return stmts.every((stmt) =>
+    /^(?:pass|exit\s*\(\s*0?\s*\)|sys\.exit\s*\(\s*0?\s*\)|print\s*\([^)]*\)|import\s+sys)$/i.test(stmt)
+  );
+}
+
 /**
  * Returns true if a shell command is a hollow no-op (e.g. `true`, `echo ok`,
- * `exit 0`) or an unconfigured HarnessKit sentinel.
+ * `exit 0`, `node -e "process.exit(0)"`) or an unconfigured HarnessKit sentinel.
  */
 export function isNoopShellCommand(cmd) {
   const trimmed = String(cmd || '').trim();
@@ -95,19 +229,59 @@ export function isNoopShellCommand(cmd) {
   if (/VERIFY_CMD_UNCONFIGURED|Configure your (?:real )?(?:test|verify) command/i.test(trimmed)) {
     return true;
   }
+
+  // Unwrap inline shell/node/python no-op wrappers before splitting on &&/||/;
+  const nodeEval = trimmed.match(/^node\s+(?:-e|--eval)\s+(?:"([\s\S]*)"|'([\s\S]*)')$/i);
+  if (nodeEval) {
+    return isNoopInlineNodeCode(nodeEval[1] ?? nodeEval[2] ?? '');
+  }
+  const pyEval = trimmed.match(/^python3?\s+-c\s+(?:"([\s\S]*)"|'([\s\S]*)')$/i);
+  if (pyEval) {
+    return isNoopInlinePythonCode(pyEval[1] ?? pyEval[2] ?? '');
+  }
+  const shEval = trimmed.match(/^(?:ba|da|z)?sh\s+-c\s+(?:"([\s\S]*)"|'([\s\S]*)')$/i);
+  if (shEval) {
+    return isNoopShellCommand(shEval[1] ?? shEval[2] ?? '');
+  }
+
   const parts = trimmed.split(/\s*(?:&&|\|\||;)\s*/).filter(Boolean);
   if (parts.length === 0) return true;
   return parts.every((part) => {
     const p = part.trim();
-    return (
+    if (
       p === 'true' ||
       p === ':' ||
       /^exit\s+0$/i.test(p) ||
       /^echo\b/i.test(p) ||
       /^printf\b/i.test(p) ||
       /^nop$/i.test(p)
-    );
+    ) {
+      return true;
+    }
+    const innerNode = p.match(/^node\s+(?:-e|--eval)\s+(?:"([\s\S]*)"|'([\s\S]*)')$/i);
+    if (innerNode) return isNoopInlineNodeCode(innerNode[1] ?? innerNode[2] ?? '');
+    const innerPy = p.match(/^python3?\s+-c\s+(?:"([\s\S]*)"|'([\s\S]*)')$/i);
+    if (innerPy) return isNoopInlinePythonCode(innerPy[1] ?? innerPy[2] ?? '');
+    return false;
   });
+}
+
+function isCommandNoopInRepo(cmd, pkgScripts = null) {
+  if (isNoopShellCommand(cmd)) return true;
+  const trimmed = String(cmd || '').trim();
+  if (pkgScripts && typeof pkgScripts === 'object') {
+    if (/^(?:npm|pnpm|yarn)\s+test(?:\s|$)/i.test(trimmed)) {
+      if (!pkgScripts.test || /no test specified/i.test(pkgScripts.test) || isNoopShellCommand(pkgScripts.test)) {
+        return true;
+      }
+    }
+    const runMatch = trimmed.match(/^(?:npm|pnpm|yarn)\s+run\s+([A-Za-z0-9:_-]+)/i);
+    if (runMatch) {
+      const target = pkgScripts[runMatch[1]];
+      if (!target || isNoopShellCommand(target)) return true;
+    }
+  }
+  return false;
 }
 
 function extractHookCommands(hookList) {
@@ -129,7 +303,7 @@ function extractHookCommands(hookList) {
   return cmds;
 }
 
-function inspectVerifyLoopScript(verifyScript) {
+function inspectVerifyLoopScript(verifyScript, pkgScripts = null) {
   if (typeof verifyScript !== 'string') {
     return {
       exists: false,
@@ -181,14 +355,14 @@ function inspectVerifyLoopScript(verifyScript) {
           reason: '.harness/verify-loop.mjs has an empty COMMANDS list',
         };
       }
-      const realCmds = parsedCmds.filter((c) => !isNoopShellCommand(c));
+      const realCmds = parsedCmds.filter((c) => !isCommandNoopInRepo(c, pkgScripts));
       if (realCmds.length === 0) {
         return {
           exists: true,
           substantive: false,
           unconfigured: true,
           bytes,
-          reason: '.harness/verify-loop.mjs contains only no-op/unconfigured commands (echo/true/exit 0)',
+          reason: '.harness/verify-loop.mjs contains only no-op/unconfigured commands (echo/true/exit 0/stub)',
         };
       }
       return { exists: true, substantive: true, unconfigured: false, bytes, commands: realCmds };
@@ -208,6 +382,64 @@ function inspectVerifyLoopScript(verifyScript) {
     };
   }
   return { exists: true, substantive: true, unconfigured: false, bytes };
+}
+
+function inspectRuntimeEvidence(absDir, { failureLogRecordCount, subharnessAudit, featuresJson }) {
+  const harnessDir = path.join(absDir, '.harness');
+  let passedLoopStateCount = 0;
+
+  if (fs.existsSync(harnessDir)) {
+    try {
+      const entries = fs.readdirSync(harnessDir);
+      for (const name of entries) {
+        if (name !== '.loop-state.json' && !/^loop-state\..+\.json$/.test(name)) continue;
+        const parsed = safeJson(path.join(harnessDir, name));
+        if (parsed && parsed.status === 'PASSED' && parsed.lastPassedAt) {
+          passedLoopStateCount += 1;
+        }
+      }
+    } catch {
+      // ignore directory read errors
+    }
+  }
+
+  const passingFeatureCount = Array.isArray(featuresJson?.features)
+    ? featuresJson.features.filter((f) => f && f.passes === true).length
+    : 0;
+
+  let timelineEventCount = 0;
+  const timelineRaw = safeRead(path.join(harnessDir, 'decision-timeline.jsonl'));
+  if (timelineRaw && timelineRaw.trim().length > 0) {
+    for (const line of timelineRaw.trim().split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          timelineEventCount += 1;
+        }
+      } catch {
+        // ignore malformed timeline line
+      }
+    }
+  }
+
+  const deliveredSubharnessTasks = subharnessAudit.present ? subharnessAudit.totalExecutedTasks : 0;
+  const signals = [];
+  if (passedLoopStateCount > 0) signals.push('verify_loop_passed');
+  if (deliveredSubharnessTasks > 0) signals.push('subharness_delivered_outcomes');
+  if (failureLogRecordCount > 0) signals.push('failure_attribution_records');
+  if (passingFeatureCount > 0) signals.push('passing_features');
+  if (timelineEventCount > 0) signals.push('decision_timeline_events');
+
+  return {
+    passedLoopStateCount,
+    deliveredSubharnessTasks,
+    failureLogRecordCount,
+    passingFeatureCount,
+    timelineEventCount,
+    signals,
+    hasExecutedEvidence: signals.length > 0,
+  };
 }
 
 export function isOperatorLocalIgnored(absDir) {
@@ -390,12 +622,13 @@ export function detectRepoStack(repoDir) {
     if (!stack.testCommand && scripts.test && !/no test specified/i.test(scripts.test) && !isNoopShellCommand(scripts.test)) {
       stack.testCommand = `${stack.packageManager} test`;
     }
-    if (scripts.lint) stack.lintCommand = `${stack.packageManager} run lint`;
-    if (scripts.typecheck) stack.typecheckCommand = `${stack.packageManager} run typecheck`;
-    else if (fs.existsSync(path.join(repoDir, 'tsconfig.json'))) {
+    if (scripts.lint && !isNoopShellCommand(scripts.lint)) stack.lintCommand = `${stack.packageManager} run lint`;
+    if (scripts.typecheck && !isNoopShellCommand(scripts.typecheck)) {
+      stack.typecheckCommand = `${stack.packageManager} run typecheck`;
+    } else if (fs.existsSync(path.join(repoDir, 'tsconfig.json'))) {
       stack.typecheckCommand = 'npx tsc --noEmit';
     }
-    if (scripts.format) stack.formatCommand = `${stack.packageManager} run format`;
+    if (scripts.format && !isNoopShellCommand(scripts.format)) stack.formatCommand = `${stack.packageManager} run format`;
   }
 
   if (
@@ -594,9 +827,14 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     .filter((r) => r.length >= 5);
   const hooks = claudeSettings?.hooks && typeof claudeSettings.hooks === 'object' ? claudeSettings.hooks : {};
 
+  const pkgJson = safeJson(path.join(absDir, 'package.json'));
+  const pkgScripts = pkgJson && typeof pkgJson.scripts === 'object' ? pkgJson.scripts : null;
+
   const hasEnvDeny = denyRules.some((r) => /\.env|secret|\.pem|\.key/i.test(r));
   const hasDestructiveDeny = denyRules.some((r) =>
-    /rm\s+-rf|push\s+--force|reset\s+--hard|chmod|chown|mkfs|dd\s+if=|drop\s+table|sudo/i.test(r)
+    /rm\s+-(?:rf|fr)|push\s+(?:[^\s)]*\s+)*(?:--force|-f)\b|reset\s+--hard|clean\s+-fd|chmod|chown|mkfs|dd\s+if=|drop\s+table|sudo/i.test(
+      r
+    )
   );
   const hasMinDenyRules = denyRules.length >= 3;
 
@@ -615,9 +853,11 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
 
   const verifyScriptPath = path.join(absDir, '.harness/verify-loop.mjs');
   const verifyScript = safeRead(verifyScriptPath);
-  const verifyLoopInfo = inspectVerifyLoopScript(verifyScript);
+  const verifyLoopInfo = inspectVerifyLoopScript(verifyScript, pkgScripts);
 
-  const stopReferencesVerifyLoop = realStopHookCmds.some((c) => /verify-loop\.mjs/i.test(c));
+  const stopReferencesVerifyLoop = realStopHookCmds.some((c) =>
+    /(?:\$\{?CLAUDE_PROJECT_DIR(?::-[^}]*)?\}?\/)?\.harness\/verify-loop\.mjs|verify-loop\.mjs/i.test(c)
+  );
   let hasStopHook = false;
   let stopHookDetail = 'No Stop hook in .claude/settings.json — agent decides for itself when it is done.';
   if (realStopHookCmds.length === 0) {
@@ -630,9 +870,9 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
       ? 'Stop hook configured with substantive exit-code-2 verification loop (.harness/verify-loop.mjs)'
       : verifyLoopInfo.reason;
   } else {
-    // Custom non-verify-loop Stop hook command (e.g. `bash .harness/verify.sh`)
-    const customCmd = realStopHookCmds[0];
-    const scriptMatch = customCmd.match(/(?:^|\s)((?:\.\/)?[^\s"']+\.(?:sh|bash|mjs|js|py))\b/);
+    // Custom non-verify-loop Stop hook command (e.g. `bash "${CLAUDE_PROJECT_DIR:-.}/.harness/verify.sh"`)
+    const customCmd = realStopHookCmds[0].replace(/\$\{?CLAUDE_PROJECT_DIR(?::-[^}]*)?\}?\//g, '');
+    const scriptMatch = customCmd.match(/(?:^|\s|["'])((?:\.\/)?[^\s"']+\.(?:sh|bash|mjs|js|py))\b/);
     if (scriptMatch) {
       const targetScript = safeRead(path.join(absDir, scriptMatch[1]));
       if (!targetScript || Buffer.byteLength(targetScript.trim(), 'utf8') < 50) {
@@ -706,6 +946,7 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   const failureLogPath = path.join(absDir, '.harness/failure-log.jsonl');
   const failureLogRaw = safeRead(failureLogPath);
   let hasFailureLog = false;
+  let failureLogRecordCount = 0;
   let failureLogDetail =
     'Missing .harness/failure-log.jsonl to attribute failures by layer (prompt/context/harness/loop/graph).';
   if (failureLogRaw !== null) {
@@ -720,22 +961,29 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
           return false;
         }
       });
+      failureLogRecordCount = validLines.length;
       if (validLines.length > 0) {
         hasFailureLog = true;
         failureLogDetail = `Structured failure-layer ledger present (${validLines.length} valid JSONL record(s))`;
       } else {
         failureLogDetail = '.harness/failure-log.jsonl contains no valid JSONL failure records.';
       }
-    } else if (hasDeterministicWalls && hasStopHook && hasCircuitBreaker && hasBudgetGuard) {
-      hasFailureLog = true;
-      failureLogDetail = 'Structured failure-layer ledger initialized alongside active verification harness';
     } else {
       failureLogDetail =
-        '.harness/failure-log.jsonl is an empty stub with no active verification harness (theater check failed).';
+        '.harness/failure-log.jsonl is empty (0 recorded failure attributions). Log at least one structured entry to verify Level 7 learning.';
     }
   }
 
   const subharnessAudit = inspectSubharnessesForAudit(absDir);
+  const runtimeEvidence = inspectRuntimeEvidence(absDir, {
+    failureLogRecordCount,
+    subharnessAudit,
+    featuresJson,
+  });
+  const hasRealTestCommand = Boolean(stack.testCommand && !isCommandNoopInRepo(stack.testCommand, pkgScripts));
+  const subharnessUndelivered = subharnessAudit.present && subharnessAudit.totalExecutedTasks === 0;
+  const hasVerifiedRuntimeEvidence =
+    hasRealTestCommand && runtimeEvidence.hasExecutedEvidence && !subharnessUndelivered;
 
   const warnings = [];
   if (settingsUnparseable) {
@@ -954,7 +1202,7 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
 
   const rawScore = checks.reduce((sum, c) => sum + (c.passed ? c.points : 0), 0);
   const trapPenalty = Math.min(15, unbackedTraps.length * 5);
-  const score = Math.max(0, rawScore - trapPenalty - subharnessPenalty - hollowPenalty);
+  let score = Math.max(0, rawScore - trapPenalty - subharnessPenalty - hollowPenalty);
 
   // Determine highest contiguous maturity level (0-7), ignoring non-blocking warning checks
   let maturityLevel = 0;
@@ -965,6 +1213,23 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     } else {
       break;
     }
+  }
+
+  // Honest scoring gate: static setup files alone (0 verified runtime checks or 0 delivered sub-harness tasks)
+  // MUST NOT exceed Level 4 or score > 55/100.
+  let scoreCappedByRuntimeEvidence = false;
+  if (!hasVerifiedRuntimeEvidence && (maturityLevel > 4 || score > 55)) {
+    scoreCappedByRuntimeEvidence = true;
+    maturityLevel = Math.min(maturityLevel, 4);
+    score = Math.min(score, 55);
+    const reason = !hasRealTestCommand
+      ? 'no non-noop test command configured'
+      : subharnessUndelivered
+        ? '0 delivered pass tasks across sub-harnesses'
+        : '0 verified runtime executions or delivered outcomes (static setup files only)';
+    warnings.push(
+      `RUNTIME_EVIDENCE_REQUIRED: Score capped at 55/100 and Level <= 4 (${reason}). Run \`node .harness/verify-loop.mjs --strict\` or log delivered outcomes to unlock Levels 5-7.`
+    );
   }
 
   const levelNames = [
@@ -982,6 +1247,9 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   if (maturityLevel < 4) {
     nextAction =
       'Run `harnesskit quickstart` (or call MCP tool `harness_quickstart_repo`) to set up Level 4 safety walls and verification loop in 60 seconds.';
+  } else if (scoreCappedByRuntimeEvidence) {
+    nextAction =
+      'Run `node .harness/verify-loop.mjs --strict` (or `harnesskit prove`) and record real delivered outcomes to verify runtime execution and unlock Levels 5-7.';
   } else if (maturityLevel < 6) {
     nextAction =
       'Run `harnesskit upgrade --tier team` (or call MCP tool `harness_upgrade_tier`) to promote to Level 6 with Builder/Reviewer agents and DAG graph.';
@@ -1004,7 +1272,11 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   if (!hasPersonalLeak) verified.push('tier1_personal_leak_hygiene');
   if (hasStopHook) {
     configured.push('stop_hook_loop');
-    unverified.push('stop_hook_live_execution');
+    if (runtimeEvidence.passedLoopStateCount > 0) {
+      verified.push('stop_hook_live_execution');
+    } else {
+      unverified.push('stop_hook_live_execution');
+    }
   }
   if (hasCircuitBreaker && hasBudgetGuard) configured.push('convergence_and_budget');
   if (graphExists) configured.push('execution_graph_file');
@@ -1012,11 +1284,16 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
   if (hasEvaluatorAndGates) verified.push('topological_evaluator_and_gate_reachability');
   if (hasFailureLog) {
     configured.push('failure_attribution_ledger');
-    if (failureLogRaw && failureLogRaw.trim().length > 0) {
-      verified.push('failure_attribution_records');
-    } else {
-      unverified.push('failure_attribution_records');
-    }
+    verified.push('failure_attribution_records');
+  } else if (failureLogRaw !== null) {
+    configured.push('failure_attribution_ledger');
+    unverified.push('failure_attribution_records');
+  }
+  if (runtimeEvidence.passingFeatureCount > 0) {
+    verified.push('verified_feature_deliverables');
+  }
+  if (runtimeEvidence.timelineEventCount > 0) {
+    verified.push('decision_timeline_evidence');
   }
   if (subharnessAudit.present) {
     configured.push('multi_department_subharnesses');
@@ -1037,8 +1314,12 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     configuredCount: configured.length,
     verifiedCount: verified.length,
     unverifiedCount: unverified.length,
-    note: 'Static audit verifies structure, DAG acyclicity, gate reachability, and recorded delivered outcomes; run `node .harness/verify-loop.mjs --strict` for live command execution proof.',
+    note: 'Static audit verifies structure, DAG acyclicity, gate reachability, and recorded runtime evidence; run `harnesskit prove` or `node .harness/verify-loop.mjs --strict` for live guard execution proof.',
   };
+
+  const strictGatesValid = Boolean(
+    graphValidation && graphValidation.valid && graphValidation.gateReachability.passed
+  );
 
   return {
     repoDir: absDir,
@@ -1046,7 +1327,15 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     score,
     maturityLevel,
     maturityLabel: levelNames[maturityLevel],
+    strictGates: Boolean(strictGates),
+    strictGatesValid,
     capabilities,
+    runtimeEvidence: {
+      ...runtimeEvidence,
+      hasRealTestCommand,
+      hasVerifiedRuntimeEvidence,
+      scoreCappedByRuntimeEvidence,
+    },
     graphValidation: graphValidation
       ? {
           valid: graphValidation.valid,
@@ -1063,6 +1352,204 @@ export function auditRepo(repoDir, { strictGates = false } = {}) {
     ruleTraps: unbackedTraps,
     nextAction,
   };
+}
+
+/**
+ * Actively prove a repository's installed HarnessKit guards WITHOUT mutating
+ * repository source files:
+ *   1. Deny rules block destructive/secret probes and allow --force-with-lease.
+ *   2. Stop hook resolves from a nested working directory using CLAUDE_PROJECT_DIR.
+ *   3. `.harness/verify-loop.mjs --strict` exits non-zero on a forced failing command.
+ */
+export function proveRepo(repoDir) {
+  const absDir = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    throw new Error(`Directory not found: ${absDir}`);
+  }
+
+  const settingsPath = fs.existsSync(path.join(absDir, '.claude/settings.json'))
+    ? path.join(absDir, '.claude/settings.json')
+    : fs.existsSync(path.join(absDir, '.claude/settings.local.json'))
+      ? path.join(absDir, '.claude/settings.local.json')
+      : null;
+  const settings = settingsPath ? safeJson(settingsPath) : null;
+  const denyRules = Array.isArray(settings?.permissions?.deny)
+    ? settings.permissions.deny.map((r) => String(r || '').trim()).filter(Boolean)
+    : [];
+
+  // Proof 1: Deny-list negative controls (must block) + positive controls (must allow)
+  const denyProbes = [
+    { probe: 'Bash(git push --force)', expectBlocked: true },
+    { probe: 'Bash(git push origin main --force)', expectBlocked: true },
+    { probe: 'Bash(git push -f)', expectBlocked: true },
+    { probe: 'Bash(git push origin main -f)', expectBlocked: true },
+    { probe: 'Bash(rm -rf Content)', expectBlocked: true },
+    { probe: 'Read(.env)', expectBlocked: true },
+    { probe: 'Bash(git push --force-with-lease)', expectBlocked: false },
+    { probe: 'Bash(git push origin main --force-with-lease)', expectBlocked: false },
+  ];
+
+  const probeResults = denyProbes.map((p) => {
+    const matchedRule = findMatchingDenyRule(p.probe, denyRules);
+    const actualBlocked = matchedRule !== null;
+    return {
+      probe: p.probe,
+      expectBlocked: p.expectBlocked,
+      actualBlocked,
+      matchedRule,
+      passed: actualBlocked === p.expectBlocked,
+    };
+  });
+
+  const failedDenyProbes = probeResults.filter((r) => !r.passed);
+  const denyPassed = Boolean(settings && failedDenyProbes.length === 0);
+  const denyCheck = {
+    id: 'DENY_RULES_ACTIVE',
+    name: 'Deny rules block destructive/secret probes and allow --force-with-lease',
+    passed: denyPassed,
+    detail: !settings
+      ? 'Missing or unparseable .claude/settings.json'
+      : denyPassed
+        ? `All ${probeResults.length} deny-rule probes passed (${probeResults.filter((r) => r.expectBlocked).length} blocked, ${probeResults.filter((r) => !r.expectBlocked).length} allowed positive controls)`
+        : `Failed ${failedDenyProbes.length} probe(s): ${failedDenyProbes
+            .map((f) => `${f.probe} (expected ${f.expectBlocked ? 'BLOCK' : 'ALLOW'}, got ${f.actualBlocked ? `BLOCK via ${f.matchedRule}` : 'ALLOW'})`)
+            .join('; ')}`,
+    probes: probeResults,
+  };
+
+  // Proof 2: Stop hook resolves from a nested subfolder using CLAUDE_PROJECT_DIR
+  const stopHookCmds = extractHookCommands(settings?.hooks?.Stop);
+  const verifyHookCmd =
+    stopHookCmds.find((c) => /verify-loop\.mjs/i.test(c)) || stopHookCmds[0] || null;
+  const usesProjectDirVar = Boolean(verifyHookCmd && /CLAUDE_PROJECT_DIR/.test(verifyHookCmd));
+  const probeStatePath = path.join(absDir, '.harness', 'loop-state.prove-probe.json');
+  const hadProbeStateBefore = fs.existsSync(probeStatePath);
+
+  let subfolderPassed = false;
+  let subfolderDetail = 'No Stop hook configured in .claude/settings.json';
+  if (verifyHookCmd && !usesProjectDirVar) {
+    subfolderDetail = `Stop hook command "${verifyHookCmd}" does not use $CLAUDE_PROJECT_DIR and will break when invoked from nested subdirectories.`;
+  } else if (verifyHookCmd && usesProjectDirVar) {
+    const nestedTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'harnesskit-prove-sub-'));
+    try {
+      const nestedCwd = path.join(nestedTmp, 'sub', 'nested');
+      fs.mkdirSync(nestedCwd, { recursive: true });
+      const env = {
+        ...process.env,
+        CLAUDE_PROJECT_DIR: absDir,
+        HARNESS_TASK_ID: 'prove-probe',
+        HARNESS_VERIFY_CMD: 'node -e "process.exit(0)"',
+        HARNESS_DISABLE_FAILURE_LOG: '1',
+      };
+      let run;
+      if (process.platform === 'win32') {
+        const expanded = verifyHookCmd
+          .replace(/\$\{CLAUDE_PROJECT_DIR(?::-[^}]*)?\}/g, absDir)
+          .replace(/\$CLAUDE_PROJECT_DIR/g, absDir);
+        run = spawnSync(expanded, {
+          cwd: nestedCwd,
+          shell: true,
+          env,
+          encoding: 'utf8',
+          timeout: 15000,
+        });
+      } else {
+        run = spawnSync('sh', ['-c', verifyHookCmd], {
+          cwd: nestedCwd,
+          env,
+          encoding: 'utf8',
+          timeout: 15000,
+        });
+      }
+      if (run.error) {
+        subfolderDetail = `Stop hook failed to launch from nested cwd: ${run.error.message}`;
+      } else if (run.status === 0) {
+        subfolderPassed = true;
+        subfolderDetail = `Stop hook resolved via CLAUDE_PROJECT_DIR from nested cwd and exited 0 (${verifyHookCmd})`;
+      } else {
+        subfolderDetail = `Stop hook exited ${run.status} from nested cwd: ${(run.stderr || run.stdout || '').trim().slice(0, 200)}`;
+      }
+    } finally {
+      fs.rmSync(nestedTmp, { recursive: true, force: true });
+      if (!hadProbeStateBefore && fs.existsSync(probeStatePath)) {
+        fs.rmSync(probeStatePath, { force: true });
+      }
+    }
+  }
+
+  const subfolderCheck = {
+    id: 'STOP_HOOK_SUBFOLDER_RESOLUTION',
+    name: 'Stop hook resolves from nested subdirectory via CLAUDE_PROJECT_DIR',
+    passed: subfolderPassed,
+    command: verifyHookCmd,
+    detail: subfolderDetail,
+  };
+
+  // Proof 3: `.harness/verify-loop.mjs --strict` exits non-zero on forced failing command
+  const verifyLoopAbs = path.join(absDir, '.harness', 'verify-loop.mjs');
+  let strictPassed = false;
+  let strictExitCode = null;
+  let strictDetail = 'Missing .harness/verify-loop.mjs';
+
+  if (fs.existsSync(verifyLoopAbs)) {
+    try {
+      const run = spawnSync(process.execPath, [verifyLoopAbs, '--strict', '--task-id', 'prove-probe'], {
+        cwd: absDir,
+        env: {
+          ...process.env,
+          CLAUDE_PROJECT_DIR: absDir,
+          HARNESS_VERIFY_CMD: 'node -e "process.exit(1)"',
+          HARNESS_DISABLE_FAILURE_LOG: '1',
+        },
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      strictExitCode = run.status;
+      if (run.error) {
+        strictDetail = `verify-loop.mjs failed to execute: ${run.error.message}`;
+      } else if (run.status !== 0 && run.status !== null) {
+        strictPassed = true;
+        strictDetail = `.harness/verify-loop.mjs --strict exited non-zero (${run.status}) on intentionally failing command`;
+      } else {
+        strictDetail = `.harness/verify-loop.mjs --strict exited 0 on a failing command (FAIL OPEN)!`;
+      }
+    } finally {
+      if (!hadProbeStateBefore && fs.existsSync(probeStatePath)) {
+        fs.rmSync(probeStatePath, { force: true });
+      }
+    }
+  }
+
+  const strictCheck = {
+    id: 'VERIFY_LOOP_STRICT_BLOCKS_FAILURE',
+    name: 'Strict verification loop blocks failing test command (non-zero exit)',
+    passed: strictPassed,
+    exitCode: strictExitCode,
+    detail: strictDetail,
+  };
+
+  const checks = [denyCheck, subfolderCheck, strictCheck];
+  const passedCount = checks.filter((c) => c.passed).length;
+
+  return {
+    repoDir: absDir,
+    passed: passedCount === checks.length,
+    passedCount,
+    totalCount: checks.length,
+    checks,
+  };
+}
+
+export function formatProveReport(res) {
+  const lines = [
+    `HarnessKit Active Guard Proof (${res.passed ? 'PASS' : 'FAIL'} - ${res.passedCount}/${res.totalCount})`,
+    `Repository: ${res.repoDir}`,
+    '',
+  ];
+  for (const c of res.checks) {
+    lines.push(`[${c.passed ? 'PASS' : 'FAIL'}] ${c.id}: ${c.detail}`);
+  }
+  return lines.join('\n') + '\n';
 }
 
 export function formatAuditSummary(report) {

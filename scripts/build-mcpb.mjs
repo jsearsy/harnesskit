@@ -11,7 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TOOLS } from '../src/mcp-server.mjs';
+import { getAvailableTools } from '../src/mcp-server.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
@@ -103,12 +103,20 @@ function buildDeterministicZip(entries) {
   return Buffer.concat([...localParts, centralBuf, eocd]);
 }
 
+const READ_ONLY_TOOLS = getAvailableTools({ allowWrites: false });
+
+function readNormalizedTextBuffer(filePath) {
+  const raw = fs.readFileSync(filePath, 'utf8');
+  return Buffer.from(raw.replace(/\r\n/g, '\n'), 'utf8');
+}
+
 const manifest = {
   manifest_version: '0.3',
   name: 'harnesskit',
-  display_name: 'HarnessKit — Repo Agent Harnesses, Loops & Graphs',
+  display_name: 'HarnessKit - Repo Agent Harnesses, Loops & Graphs',
   version: VERSION,
-  description: 'Level 0-7 Agent Harness, Loop, DAG Graph, Sub-Harness & HUD Snapshot MCP server (11 tools).',
+  description:
+    'Read-only-default local MCP server for HarnessKit Levels 0-7 repo audits, strict-gates DAG validation, sub-harness checks, and allowlist-only HUD snapshots (4 read-only tools by default).',
   author: {
     name: 'Hypnotic Assembly LLC',
     url: 'https://github.com/jsearsy',
@@ -137,7 +145,7 @@ const manifest = {
       args: ['${__dirname}/bin/harnesskit.mjs', 'mcp'],
     },
   },
-  tools: TOOLS.map((t) => ({ name: t.name, description: t.description })),
+  tools: READ_ONLY_TOOLS.map((t) => ({ name: t.name, description: t.description })),
 };
 
 const srcFiles = fs
@@ -146,13 +154,13 @@ const srcFiles = fs
   .sort();
 
 const entries = [
-  { name: 'LICENSE', data: fs.readFileSync(path.join(ROOT, 'LICENSE')), executable: false },
-  { name: 'bin/harnesskit.mjs', data: fs.readFileSync(path.join(ROOT, 'bin/harnesskit.mjs')), executable: true },
+  { name: 'LICENSE', data: readNormalizedTextBuffer(path.join(ROOT, 'LICENSE')), executable: false },
+  { name: 'bin/harnesskit.mjs', data: readNormalizedTextBuffer(path.join(ROOT, 'bin/harnesskit.mjs')), executable: true },
   { name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 2) + '\n', 'utf8'), executable: false },
-  { name: 'package.json', data: fs.readFileSync(path.join(ROOT, 'package.json')), executable: false },
+  { name: 'package.json', data: readNormalizedTextBuffer(path.join(ROOT, 'package.json')), executable: false },
   ...srcFiles.map((f) => ({
     name: `src/${f}`,
-    data: fs.readFileSync(path.join(ROOT, 'src', f)),
+    data: readNormalizedTextBuffer(path.join(ROOT, 'src', f)),
     executable: false,
   })),
 ].sort((a, b) => a.name.localeCompare(b.name));

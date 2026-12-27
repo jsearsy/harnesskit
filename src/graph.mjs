@@ -13,11 +13,25 @@ import path from 'node:path';
 
 const VALID_NODE_TYPES = new Set(['task', 'loop', 'evaluator', 'gate', 'human_gate']);
 
-function isEvaluatorNode(node) {
+function isStrictEvaluatorNode(node) {
+  return Boolean(node && node.type === 'evaluator');
+}
+
+function isStrictGateNode(node) {
+  return Boolean(node && (node.type === 'gate' || node.type === 'human_gate'));
+}
+
+function isProducingNode(node) {
+  return Boolean(node && (node.type === 'task' || node.type === 'loop'));
+}
+
+function isEvaluatorNode(node, strict = false) {
+  if (strict) return isStrictEvaluatorNode(node);
   return Boolean(node && (node.type === 'evaluator' || node.role === 'evaluator' || node.freshContext === true));
 }
 
-function isGateNode(node) {
+function isGateNode(node, strict = false) {
+  if (strict) return isStrictGateNode(node);
   return Boolean(
     node &&
       (node.type === 'gate' ||
@@ -28,23 +42,6 @@ function isGateNode(node) {
   );
 }
 
-function computeAncestorsInclusive(nodeId, byId) {
-  const visited = new Set();
-  const stack = [nodeId];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur || visited.has(cur) || !byId.has(cur)) continue;
-    visited.add(cur);
-    const deps = Array.isArray(byId.get(cur).dependsOn) ? byId.get(cur).dependsOn : [];
-    for (const dep of deps) {
-      if (byId.has(dep) && !visited.has(dep)) {
-        stack.push(dep);
-      }
-    }
-  }
-  return visited;
-}
-
 export function validateGraph(graph, { strictGates = false } = {}) {
   const errors = [];
   const warnings = [];
@@ -53,6 +50,9 @@ export function validateGraph(graph, { strictGates = false } = {}) {
     terminalsBypassingEvaluator: [],
     terminalsBypassingGate: [],
     disconnectedGates: [],
+    evaluatorsWithoutUpstreamWork: [],
+    gatesWithUnevaluatedInputs: [],
+    dualRoleNodes: [],
     allTerminalsEvaluated: false,
     allTerminalsGated: false,
     passed: false,
@@ -61,6 +61,7 @@ export function validateGraph(graph, { strictGates = false } = {}) {
   if (!graph || typeof graph !== 'object') {
     return {
       valid: false,
+      strictGates: Boolean(strictGates),
       nodeCount: 0,
       waveCount: 0,
       errors: ['Graph must be a JSON object'],
@@ -73,6 +74,7 @@ export function validateGraph(graph, { strictGates = false } = {}) {
   if (!Array.isArray(graph.nodes) || graph.nodes.length === 0) {
     return {
       valid: false,
+      strictGates: Boolean(strictGates),
       nodeCount: 0,
       waveCount: 0,
       errors: ['Graph must define a non-empty "nodes" array'],
@@ -123,10 +125,16 @@ export function validateGraph(graph, { strictGates = false } = {}) {
     if (node.onFail && !byId.has(node.onFail)) {
       errors.push(`Node "${node.id}" has onFail return target "${node.onFail}" which does not exist`);
     }
-    if (node.onFail && (!Number.isInteger(node.maxRetries) || node.maxRetries < 1)) {
-      warnings.push(
-        `Node "${node.id}" defines onFail="${node.onFail}" without a positive integer maxRetries (risk of infinite return-edge loop).`
-      );
+    const hasInvalidMaxRetries =
+      node.onFail &&
+      (!Number.isInteger(node.maxRetries) || !Number.isFinite(node.maxRetries) || node.maxRetries < 1);
+    if (hasInvalidMaxRetries) {
+      const msg = `Node "${node.id}" defines onFail="${node.onFail}" without a positive finite integer maxRetries (risk of infinite return-edge loop).`;
+      if (strictGates) {
+        errors.push(msg);
+      } else {
+        warnings.push(msg);
+      }
     }
   }
 
@@ -155,18 +163,20 @@ export function validateGraph(graph, { strictGates = false } = {}) {
     errors.push(`Dependency cycle detected involving nodes: ${stuck.join(', ')}`);
   }
 
-  // Best-practice checks & topological evaluator/gate reachability (Anthropic Level 5-6)
+  // Strict distinct typed evaluator/gate checks & full-path topological ordering
   const allNodes = [...byId.values()];
-  const hasFreshEvaluator = allNodes.some(isEvaluatorNode);
-  if (!hasFreshEvaluator) {
+  const hasStrictEvaluator = allNodes.some((n) => isStrictEvaluatorNode(n));
+  const hasStrictGate = allNodes.some((n) => isStrictGateNode(n));
+  const hasAnyEvaluator = allNodes.some((n) => isEvaluatorNode(n, false));
+  const hasAnyGate = allNodes.some((n) => isGateNode(n, false));
+
+  if (!(strictGates ? hasStrictEvaluator : hasAnyEvaluator)) {
     warnings.push(
-      'No independent fresh-context evaluator node detected (Anthropic recommends separating Generator and Evaluator contexts).'
+      'No independent typed evaluator node (type="evaluator") detected.'
     );
   }
-
-  const hasGate = allNodes.some(isGateNode);
-  if (!hasGate) {
-    warnings.push('No explicit approval/release gate node declared.');
+  if (!(strictGates ? hasStrictGate : hasAnyGate)) {
+    warnings.push('No explicit typed approval/release gate node (type="gate" or "human_gate") declared.');
   }
 
   const terminalNodes = [...byId.keys()]
@@ -175,11 +185,28 @@ export function validateGraph(graph, { strictGates = false } = {}) {
   const terminalsBypassingEvaluator = [];
   const terminalsBypassingGate = [];
   const disconnectedGates = [];
+  const evaluatorsWithoutUpstreamWork = [];
+  const gatesWithUnevaluatedInputs = [];
+  const dualRoleNodes = [];
 
   if (!hasCycle && byId.size > 0) {
+    // Flag single nodes attempting to claim both evaluator and humanGate roles
+    for (const node of allNodes) {
+      const claimsEval = node.type === 'evaluator' || node.role === 'evaluator' || node.freshContext === true;
+      const claimsGate =
+        node.type === 'gate' ||
+        node.type === 'human_gate' ||
+        node.role === 'gate' ||
+        node.role === 'human_gate' ||
+        node.humanGate === true;
+      if (claimsEval && claimsGate) {
+        dualRoleNodes.push(node.id);
+      }
+    }
+
     // Detect floating gates completely disconnected from upstream work and downstream delivery
     for (const node of allNodes) {
-      if (isGateNode(node)) {
+      if (isStrictGateNode(node)) {
         const deps = Array.isArray(node.dependsOn) ? node.dependsOn.filter((d) => byId.has(d)) : [];
         const outs = dependents.get(node.id) || [];
         if (deps.length === 0 && outs.length === 0 && byId.size > 1) {
@@ -188,59 +215,131 @@ export function validateGraph(graph, { strictGates = false } = {}) {
       }
     }
 
+    // Full-path topological dataflow analysis (universal across ALL upstream paths):
+    //   Every producing node (task|loop) reaching a gate or terminal MUST have a distinct
+    //   type="evaluator" strictly downstream of it AND a distinct type="gate"|"human_gate"
+    //   strictly downstream of that evaluator.
+    const nodeState = new Map();
+    const topoOrder = waves.flat();
+
+    for (const id of topoOrder) {
+      const node = byId.get(id);
+      const deps = (Array.isArray(node.dependsOn) ? node.dependsOn : []).filter((d) => byId.has(d));
+      const isTerminal = (dependents.get(id) || []).length === 0;
+      const anyDepHasWork = deps.some((d) => nodeState.get(d)?.hasWork);
+      const allDepsEvaluated = deps.length > 0 && deps.every((d) => nodeState.get(d)?.evaluated);
+      const allDepsGated = deps.length > 0 && deps.every((d) => nodeState.get(d)?.gated);
+
+      if (isStrictEvaluatorNode(node)) {
+        if (!anyDepHasWork) {
+          evaluatorsWithoutUpstreamWork.push(id);
+          nodeState.set(id, { hasWork: false, evaluated: false, gated: false });
+        } else {
+          nodeState.set(id, { hasWork: true, evaluated: true, gated: false });
+        }
+      } else if (isStrictGateNode(node)) {
+        if (!anyDepHasWork || !allDepsEvaluated) {
+          if (!disconnectedGates.includes(id)) {
+            const unevaluatedDeps = deps.filter((d) => !nodeState.get(d)?.evaluated);
+            gatesWithUnevaluatedInputs.push({
+              gate: id,
+              unevaluatedInputs: unevaluatedDeps,
+            });
+          }
+          nodeState.set(id, { hasWork: anyDepHasWork, evaluated: false, gated: false });
+        } else {
+          nodeState.set(id, { hasWork: true, evaluated: true, gated: true });
+        }
+      } else if (isProducingNode(node)) {
+        // Post-gate terminal action (e.g. `approval -> deploy`) preserves gated status ONLY when
+        // ALL its inputs are already evaluated & gated. Any producing node before a gate (or joining
+        // an unreviewed branch) produces fresh unreviewed work and resets evaluated/gated to false!
+        if (isTerminal && allDepsGated && allDepsEvaluated) {
+          nodeState.set(id, { hasWork: true, evaluated: true, gated: true });
+        } else {
+          nodeState.set(id, { hasWork: true, evaluated: false, gated: false });
+        }
+      } else {
+        nodeState.set(id, { hasWork: anyDepHasWork, evaluated: false, gated: false });
+      }
+    }
+
     for (const tid of terminalNodes) {
-      const ancestors = computeAncestorsInclusive(tid, byId);
-      const reachedEval = [...ancestors].some((aid) => isEvaluatorNode(byId.get(aid)));
-      const reachedGate = [...ancestors].some((aid) => isGateNode(byId.get(aid)));
-      if (!reachedEval) {
+      const st = nodeState.get(tid) || { hasWork: false, evaluated: false, gated: false };
+      if (!st.evaluated) {
         terminalsBypassingEvaluator.push(tid);
       }
-      if (!reachedGate) {
+      if (!st.gated) {
         terminalsBypassingGate.push(tid);
       }
     }
   }
 
   const allTerminalsEvaluated =
-    !hasCycle && byId.size > 0 && terminalNodes.length > 0 && terminalsBypassingEvaluator.length === 0;
+    !hasCycle &&
+    byId.size > 0 &&
+    terminalNodes.length > 0 &&
+    terminalsBypassingEvaluator.length === 0 &&
+    evaluatorsWithoutUpstreamWork.length === 0 &&
+    dualRoleNodes.length === 0;
   const allTerminalsGated =
     !hasCycle &&
     byId.size > 0 &&
     terminalNodes.length > 0 &&
     terminalsBypassingGate.length === 0 &&
-    disconnectedGates.length === 0;
+    disconnectedGates.length === 0 &&
+    gatesWithUnevaluatedInputs.length === 0 &&
+    dualRoleNodes.length === 0;
   const gateReachability = {
     terminalNodes,
     terminalsBypassingEvaluator,
     terminalsBypassingGate,
     disconnectedGates,
+    evaluatorsWithoutUpstreamWork,
+    gatesWithUnevaluatedInputs,
+    dualRoleNodes,
     allTerminalsEvaluated,
     allTerminalsGated,
     passed: allTerminalsEvaluated && allTerminalsGated,
   };
 
   const gateMessages = [];
+  for (const did of dualRoleNodes) {
+    gateMessages.push(
+      `Node "${did}" claims both evaluator and approval gate roles; strict graphs require distinct type="evaluator" and type="gate"|"human_gate" nodes.`
+    );
+  }
+  for (const eid of evaluatorsWithoutUpstreamWork) {
+    gateMessages.push(
+      `Evaluator node "${eid}" has no upstream producing task/loop node (evaluator cannot run before the work it reviews).`
+    );
+  }
   for (const gid of disconnectedGates) {
     gateMessages.push(
       `Gate node "${gid}" is disconnected from the delivery graph (no upstream dependencies or downstream consumers).`
     );
   }
+  for (const entry of gatesWithUnevaluatedInputs) {
+    gateMessages.push(
+      `Gate node "${entry.gate}" receives unevaluated upstream input(s): ${
+        entry.unevaluatedInputs.length > 0 ? entry.unevaluatedInputs.join(', ') : 'none'
+      } (every input to a gate must pass through a type="evaluator" downstream of work first).`
+    );
+  }
   for (const tid of terminalsBypassingEvaluator) {
     gateMessages.push(
-      `Terminal node "${tid}" bypasses an independent evaluator node (not topologically downstream of any evaluator).`
+      `Terminal node "${tid}" has an unreviewed path bypassing a distinct type="evaluator" node downstream of all producing work.`
     );
   }
   for (const tid of terminalsBypassingGate) {
     gateMessages.push(
-      `Terminal node "${tid}" bypasses an approval/release gate node (not topologically downstream of or terminating in a gate/human_gate).`
+      `Terminal node "${tid}" bypasses a distinct type="gate"|"human_gate" node downstream of an evaluator.`
     );
   }
 
   if (strictGates) {
     errors.push(...gateMessages);
-  } else if (gateMessages.length > 0 && (hasFreshEvaluator || hasGate)) {
-    // Only emit reachability warnings when a gate/evaluator exists yet a critical path bypasses it
-    // (graphs with neither already emitted the missing-evaluator/missing-gate warnings above)
+  } else if (gateMessages.length > 0 && (hasAnyEvaluator || hasAnyGate)) {
     warnings.push(...gateMessages);
   }
 

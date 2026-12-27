@@ -30,8 +30,16 @@ import { exportHudSnapshot } from './snapshot.mjs';
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '1.3.0',
+  version: '1.3.1',
 };
+
+export const SUPPORTED_PROTOCOL_VERSIONS = [
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+];
+export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
 
 export const READ_ONLY_TOOL_NAMES = new Set([
   'harness_audit_repo',
@@ -44,7 +52,7 @@ export const TOOLS = [
   {
     name: 'harness_audit_repo',
     description:
-      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Validates .harness/graph.json acyclicity & gate reachability, exposes Configured vs. Verified capabilities, scans nested CONTEXT.md/.agents/rules/*.md traps, and enforces delivered-only sub-harness accounting.',
+      'Audits a repository against HarnessKit Levels 0-7 (Harness, Loop & Graph Engineering). Validates .harness/graph.json acyclicity & gate reachability, exposes Configured vs. Verified capabilities, scans nested CONTEXT.md/.agents/rules/*.md traps, and enforces delivered-only sub-harness accounting.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -444,11 +452,15 @@ export function handleJsonRpcMessage(msg, options = {}) {
 
   try {
     if (method === 'initialize') {
+      const requested = typeof params?.protocolVersion === 'string' ? params.protocolVersion.trim() : '';
+      const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requested)
+        ? requested
+        : LATEST_PROTOCOL_VERSION;
       return {
         jsonrpc: '2.0',
         id,
         result: {
-          protocolVersion: params?.protocolVersion || '2025-03-26',
+          protocolVersion,
           capabilities: { tools: {} },
           serverInfo: {
             ...SERVER_INFO,

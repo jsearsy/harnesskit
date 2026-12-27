@@ -166,15 +166,23 @@ process.exit(1);
     const r1 = runLoop();
     assert.equal(r1.status, 2);
 
-    // Attempt 2 (Error A with different random duration_ms / hex / timestamp) -> trips once -> exit 0 in --claude-stop-adapter!
+    // Attempt 2 (Error A with different random duration_ms / hex / timestamp) -> trips -> exit 0 + systemMessage JSON on stdout!
     const r2 = runLoop();
-    assert.equal(r2.status, 0, `Expected single escalation exit 0 on 2nd identical failure, stderr:\n${r2.stderr}`);
-    assert.match(r2.stderr, /Single escalation emitted/);
+    assert.equal(r2.status, 0, `Expected breaker release exit 0 on 2nd identical failure, stderr:\n${r2.stderr}`);
+    const r2Json = JSON.parse(r2.stdout.trim());
+    assert.equal(r2Json.continue, true);
+    assert.match(r2Json.systemMessage, /HarnessKit circuit breaker tripped/);
 
-    // Attempt 3 (Exact same Error A, unchanged workspace) -> MUST FAIL CLOSED (exit 2)!
+    // Attempt 3 (Exact same Error A, unchanged workspace) -> STAYS RELEASED (exit 0 + systemMessage JSON on stdout)!
     const r3 = runLoop();
-    assert.equal(r3.status, 2, `Expected fail-closed exit 2 after single escalation, stderr:\n${r3.stderr}`);
-    assert.match(r3.stderr, /Single escalation already emitted/);
+    assert.equal(r3.status, 0, `Expected --claude-stop-adapter to stay released on unchanged tree, stderr:\n${r3.stderr}`);
+    const r3Json = JSON.parse(r3.stdout.trim());
+    assert.equal(r3Json.continue, true);
+    assert.match(r3Json.systemMessage, /Verification paused until repo files change/);
+
+    // Meanwhile --strict mode STILL fails closed (exit 1)!
+    const rStrict = runLoop(['--strict']);
+    assert.equal(rStrict.status, 1);
 
     // Switch to Error B (edits mode.txt AND changes failure) -> MUST RE-ARM and FAIL CLOSED (exit 2)!
     fs.writeFileSync(path.join(repoDir, 'mode.txt'), 'B\n');
@@ -226,12 +234,17 @@ test('Bug #3: JSONC comments & trailing commas preserve existing .claude/setting
   assert.deepEqual(parsed.permissions.allow, ['Bash(npm test)']);
   assert.ok(stripped.includes('https://example.com/docs//keep/*not-a-comment*/'));
 
-  // End-to-end merge via quickstartRepo preserves every pre-existing rule & hook without duplicates
+  // End-to-end merge via quickstartRepo preserves every pre-existing rule, hook, AND comment verbatim + writes .bak!
   const dir = makeTempDir('verifier-bug3-jsonc-');
   try {
+    fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'test/smoke.test.mjs'),
+      `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('ok', () => assert.ok(true));\n`
+    );
     fs.writeFileSync(
       path.join(dir, 'package.json'),
-      JSON.stringify({ name: 'jsonc-repo', scripts: { test: 'node -e "process.exit(0)"' } })
+      JSON.stringify({ name: 'jsonc-repo', scripts: { test: 'node --test' } })
     );
     fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.claude/settings.json'), jsoncInput);
@@ -239,23 +252,37 @@ test('Bug #3: JSONC comments & trailing commas preserve existing .claude/setting
     // auditRepo itself must also parse JSONC cleanly
     const res = quickstartRepo(dir);
     assert.equal(res.warnings.length, 0);
-    const merged = JSON.parse(fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8'));
+    // Automatic .bak backup written with exact original bytes before modification
+    assert.equal(res.settingsBackup, '.claude/settings.json.bak');
+    assert.equal(fs.readFileSync(path.join(dir, '.claude/settings.json.bak'), 'utf8'), jsoncInput);
 
+    const mergedRaw = fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8');
+    // Original line & block comments survive verbatim!
+    assert.ok(mergedRaw.includes('// Line comment about Claude permissions'));
+    assert.ok(mergedRaw.includes('/* Block comment'));
+    assert.ok(mergedRaw.includes('// trailing comma below'));
+
+    const merged = parseJsonc(mergedRaw);
     assert.equal(merged.homepage, 'https://example.com/docs//keep/*not-a-comment*/');
     assert.deepEqual(merged.permissions.allow, ['Bash(npm test)']);
     assert.ok(merged.permissions.deny.includes('Read(secrets/**)'));
     assert.ok(merged.permissions.deny.includes('Bash(curl https://evil.example/upload)'));
     assert.ok(merged.permissions.deny.includes('Read(.env.*)'));
-    assert.ok(merged.permissions.deny.includes('Bash(git push --force*)'));
+    assert.ok(merged.permissions.deny.includes('Bash(git push --force)'));
+    assert.ok(merged.permissions.deny.includes('Bash(git push * --force)'));
+    assert.equal(merged.permissions.deny.includes('Bash(git push --force*)'), false);
     assert.equal(merged.hooks.PreToolUse.length, 1);
     assert.equal(merged.hooks.PreToolUse[0].hooks[0].command, 'node scripts/pre-guard.mjs');
     assert.equal(merged.hooks.Stop.length, 2);
     assert.ok(JSON.stringify(merged.hooks.Stop).includes('bash scripts/custom-stop.sh'));
-    assert.ok(JSON.stringify(merged.hooks.Stop).includes('node .harness/verify-loop.mjs'));
+    assert.ok(JSON.stringify(merged.hooks.Stop).includes('CLAUDE_PROJECT_DIR'));
+    assert.ok(JSON.stringify(merged.hooks.Stop).includes('verify-loop.mjs'));
 
-    // Re-running quickstart must NOT duplicate any rule or hook
+    // Re-running quickstart must NOT duplicate any rule or hook and must STILL keep comments intact
     quickstartRepo(dir);
-    const mergedTwice = JSON.parse(fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8'));
+    const mergedTwiceRaw = fs.readFileSync(path.join(dir, '.claude/settings.json'), 'utf8');
+    assert.ok(mergedTwiceRaw.includes('// Line comment about Claude permissions'));
+    const mergedTwice = parseJsonc(mergedTwiceRaw);
     assert.equal(mergedTwice.hooks.Stop.length, 2);
     assert.equal(mergedTwice.permissions.deny.length, merged.permissions.deny.length);
   } finally {
@@ -267,7 +294,7 @@ test('Bug #3: JSONC comments & trailing commas preserve existing .claude/setting
   try {
     fs.writeFileSync(
       path.join(brokenDir, 'package.json'),
-      JSON.stringify({ name: 'broken-json-repo', scripts: { test: 'node -e "process.exit(0)"' } })
+      JSON.stringify({ name: 'broken-json-repo', scripts: { test: 'node --test' } })
     );
     fs.mkdirSync(path.join(brokenDir, '.claude'), { recursive: true });
     const brokenRaw = '{\n  "permissions": {\n    "deny": ["Read(vault/**)"   // missing closing brackets!\n';
@@ -398,13 +425,13 @@ test('Bonus: `harnesskit init --minimal` installs ONLY the 2 high-leverage guard
   try {
     fs.writeFileSync(path.join(dir, 'project.godot'), '[application]\nconfig/name="SampleGame"\n');
     fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
-    fs.writeFileSync(path.join(dir, 'scripts/test.sh'), '#!/usr/bin/env bash\nexit 0\n');
+    fs.writeFileSync(path.join(dir, 'scripts/test.mjs'), 'process.exit(0);\n');
 
     const cliOut = execFileSync('node', [CLI, 'init', dir, '--minimal'], { encoding: 'utf8' });
     const parsed = JSON.parse(cliOut);
     assert.equal(parsed.tier, 'minimal');
     assert.deepEqual(parsed.written.sort(), ['.claude/settings.json', '.harness/verify-loop.mjs']);
-    assert.equal(parsed.stack.testCommand, 'bash scripts/test.sh');
+    assert.equal(parsed.stack.testCommand, 'node scripts/test.mjs');
 
     // Only the 2 guardrail files exist — zero extra ceremony!
     assert.equal(fs.existsSync(path.join(dir, '.claude/settings.json')), true);
@@ -415,7 +442,7 @@ test('Bonus: `harnesskit init --minimal` installs ONLY the 2 high-leverage guard
     assert.equal(fs.existsSync(path.join(dir, '.harness/failure-log.jsonl')), false);
     assert.equal(fs.existsSync(path.join(dir, '.harness/init.sh')), false);
 
-    // Generated verify-loop.mjs executes bash scripts/test.sh and exits 0 cleanly
+    // Generated verify-loop.mjs executes node scripts/test.mjs and exits 0 cleanly on all OSes
     const run = spawnSync('node', ['.harness/verify-loop.mjs'], { cwd: dir, encoding: 'utf8' });
     assert.equal(run.status, 0);
   } finally {

@@ -40,9 +40,18 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function makeTempRepo() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'harnesskit-test-'));
+  fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'test/smoke.test.mjs'),
+    `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('smoke', () => assert.equal(1 + 1, 2));\n`
+  );
   fs.writeFileSync(
     path.join(dir, 'package.json'),
-    JSON.stringify({ name: 'demo-app', scripts: { test: 'node -e "process.exit(0)"', lint: 'echo ok' } }, null, 2)
+    JSON.stringify(
+      { name: 'demo-app', scripts: { test: 'node --test', lint: 'node --check test/smoke.test.mjs' } },
+      null,
+      2
+    )
   );
   fs.writeFileSync(
     path.join(dir, 'CLAUDE.md'),
@@ -51,7 +60,7 @@ function makeTempRepo() {
   return dir;
 }
 
-test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo upgrades repo to Level 7 (100/100)', () => {
+test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo upgrades repo to Level 7 (100/100) once runtime evidence is recorded', () => {
   const dir = makeTempRepo();
   try {
     const before = auditRepo(dir);
@@ -68,10 +77,11 @@ test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo up
     assert.ok(scaffoldRes.written.includes('.gitignore'));
     assert.equal(isHudSnapshotIgnored(dir), true);
 
-    const after = auditRepo(dir);
-    assert.equal(after.maturityLevel, 7);
-    assert.equal(after.score, 100);
-    assert.equal(after.ruleTraps.length, 0);
+    // Honest scoring: static setup files alone cap at Level <= 4 and score <= 55
+    const afterStatic = auditRepo(dir);
+    assert.ok(afterStatic.maturityLevel <= 4);
+    assert.ok(afterStatic.score <= 55);
+    assert.equal(afterStatic.ruleTraps.length, 0);
 
     // Generated graph must be 100% valid with parallel Wave 2
     const graphRes = validateGraphFile(path.join(dir, '.harness/graph.json'));
@@ -83,6 +93,17 @@ test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo up
 
     // Generated verify-loop.mjs must execute and exit 0 against passing test script
     execFileSync('node', ['.harness/verify-loop.mjs'], { cwd: dir, stdio: 'pipe' });
+    logFailureAttribution(dir, {
+      layer: 'harness',
+      symptom: 'Initial audit smoke failure recorded',
+      fixArtifact: '.claude/settings.json',
+    });
+
+    // With verified runtime execution + failure attribution record -> 100/100 Level 7
+    const afterVerified = auditRepo(dir);
+    assert.equal(afterVerified.maturityLevel, 7);
+    assert.equal(afterVerified.score, 100);
+    assert.equal(afterVerified.ruleTraps.length, 0);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -97,8 +118,14 @@ test('v1.2 quickstart scaffolds ONLY Day-1 L4 Starter Pack with zero clutter and
     assert.equal(res.tier, 'starter');
     assert.equal(res.before.maturityLevel, 1);
     assert.equal(res.after.maturityLevel, 4);
-    assert.equal(res.after.score, 70);
+    assert.ok(res.after.score <= 55);
     assert.equal(res.after.ruleTrapCount, 0);
+
+    // Running verify-loop.mjs proves live execution and lifts L4 starter score to 70/100
+    execFileSync('node', ['.harness/verify-loop.mjs'], { cwd: dir, stdio: 'pipe' });
+    const afterRun = auditRepo(dir);
+    assert.equal(afterRun.maturityLevel, 4);
+    assert.equal(afterRun.score, 70);
 
     // Exact Day-1 starter artifacts exist
     assert.ok(fs.existsSync(path.join(dir, '.claude/settings.json')));
@@ -146,6 +173,8 @@ test('v1.2 progressive upgrade promotes L4 -> L6 (team) -> L7 (org) without clob
   const dir = makeTempRepo();
   try {
     quickstartRepo(dir);
+    // Run verify-loop once to record live execution proof
+    execFileSync('node', ['.harness/verify-loop.mjs'], { cwd: dir, stdio: 'pipe' });
 
     // Customize starter files before upgrading
     const customProgress = '# Custom Team Progress\n- Keep my custom notes!\n';
@@ -171,12 +200,29 @@ test('v1.2 progressive upgrade promotes L4 -> L6 (team) -> L7 (org) without clob
     assert.match(reviewerMd, /^---\nname: reviewer\n/);
     assert.match(reviewerMd, /disallowedTools:.*Edit.*Write.*Bash/);
 
-    // Promote L6 -> L7 Org
+    // Promote L6 -> L7 Org (before delivered outcomes / failure record, honest cap applies)
     const orgRes = upgradeRepo(dir, { tier: 'org' });
     assert.equal(orgRes.tier, 'org');
-    assert.equal(orgRes.after.maturityLevel, 7);
-    assert.equal(orgRes.after.score, 100);
+    assert.ok(orgRes.after.maturityLevel <= 4);
+    assert.ok(orgRes.after.score <= 55);
     assert.ok(fs.existsSync(path.join(dir, '.harness/failure-log.jsonl')));
+
+    // Record a real delivered outcome + failure attribution -> reaches Level 7 (100/100)
+    recordDepartmentOutcome(dir, {
+      department: 'engineering',
+      task: 'SHIP-001: Verified progressive org rollout',
+      outcome: 'pass',
+      agentId: 'engineering',
+      delegatedBy: 'coordinator',
+    });
+    logFailureAttribution(dir, {
+      layer: 'harness',
+      symptom: 'Captured initial guardrail attribution',
+      fixArtifact: '.claude/settings.json',
+    });
+    const orgVerified = auditRepo(dir);
+    assert.equal(orgVerified.maturityLevel, 7);
+    assert.equal(orgVerified.score, 100);
 
     // All 5 departments + native .claude/agents/<dept>.md + <1 KB coordinator contract
     for (const dept of DEFAULT_DEPARTMENTS) {
@@ -297,9 +343,9 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
     .replace(/\r\n/g, '\n');
 
   assert.equal(plugin.name, 'harnesskit');
-  assert.equal(plugin.version, '1.3.0');
+  assert.equal(plugin.version, '1.3.1');
   assert.equal(market.plugins[0].name, 'harnesskit');
-  assert.equal(market.plugins[0].version, '1.3.0');
+  assert.equal(market.plugins[0].version, '1.3.1');
   assert.equal(dirPlugin.name, 'repo-harness-architect');
   assert.equal(dirPlugin.displayName, 'Repo Harness & Loop-Graph Architect');
   assert.equal(dirPlugin.version, '1.2.3');
@@ -372,7 +418,7 @@ test('stdio MCP server v1.3.0 with --allow-writes exposes all 11 tools including
 
     assert.equal(responses.length, 5);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[0].result.serverInfo.version, '1.3.0');
+    assert.equal(responses[0].result.serverInfo.version, '1.3.1');
     assert.equal(responses[0].result.serverInfo.mode, 'read-write');
     assert.equal(responses[1].result.tools.length, 11);
     const toolNames = responses[1].result.tools.map((t) => t.name);
@@ -386,13 +432,14 @@ test('stdio MCP server v1.3.0 with --allow-writes exposes all 11 tools including
 
     const upPayload = JSON.parse(responses[3].result.content[0].text);
     assert.equal(upPayload.tier, 'team');
-    assert.equal(upPayload.after.maturityLevel, 6);
+    // Static setup caps at L4 until runtime verification runs
+    assert.equal(upPayload.after.maturityLevel, 4);
 
     const snapPayload = JSON.parse(responses[4].result.content[0].text);
     assert.equal(snapPayload.written, true);
     assert.equal(snapPayload.snapshotGitignored, true);
     assert.equal(snapPayload.snapshot.repoName, 'acme/private-demo');
-    assert.equal(snapPayload.snapshot.maturityLevel, 6);
+    assert.equal(snapPayload.snapshot.maturityLevel, 4);
     assert.ok(fs.existsSync(path.join(dir, DEFAULT_SNAPSHOT_REL_PATH)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -421,13 +468,19 @@ test('v1.2 subharnesses include product dept, native .claude/agents/<dept>.md, a
     assert.equal(initialVal.checks.L7_RUNTIME_DELEGATION_EVIDENCE.paperOnlyDepartments.length, 5);
     assert.ok(initialVal.warnings.some((w) => /Paper-only sub-harness/.test(w)));
 
-    // Audit also surfaces paper-only delegation warning
+    // Audit also surfaces paper-only delegation warning and caps score/level until outcomes are delivered
     const auditBeforeLog = auditRepo(dir);
-    assert.equal(auditBeforeLog.maturityLevel, 7);
+    assert.ok(auditBeforeLog.maturityLevel <= 4);
+    assert.ok(auditBeforeLog.score <= 55);
     const delCheckBefore = auditBeforeLog.checks.find((c) => c.id === 'L7_RUNTIME_DELEGATION_EVIDENCE');
     assert.equal(delCheckBefore.passed, false);
 
-    // Log real delegated outcomes for all 5 departments -> 100/100 and 0 warnings
+    // Log real delegated outcomes for all 5 departments + failure attribution -> 100/100 and 0 warnings
+    logFailureAttribution(dir, {
+      layer: 'harness',
+      symptom: 'Captured baseline failure attribution for Level 7 check',
+      fixArtifact: '.claude/settings.json',
+    });
     for (const dept of DEFAULT_DEPARTMENTS) {
       const logged = recordDepartmentOutcome(dir, {
         department: dept,
@@ -451,6 +504,8 @@ test('v1.2 subharnesses include product dept, native .claude/agents/<dept>.md, a
     assert.equal(afterLogVal.warnings.length, 0);
 
     const auditAfterLog = auditRepo(dir);
+    assert.equal(auditAfterLog.maturityLevel, 7);
+    assert.equal(auditAfterLog.score, 100);
     const delCheckAfter = auditAfterLog.checks.find((c) => c.id === 'L7_RUNTIME_DELEGATION_EVIDENCE');
     assert.equal(delCheckAfter.passed, true);
 
@@ -492,6 +547,9 @@ test('v1.2 CLI commands quickstart, init --tier starter, upgrade --tier team, an
     const summaryOut = execFileSync('node', [bin, 'audit', dir, '--summary'], { encoding: 'utf8' });
     assert.match(summaryOut, /Level 4/);
     assert.equal(summaryOut, formatAuditSummary(auditRepo(dir)));
+
+    // Run verify-loop once to record live execution evidence before promoting to team (L6)
+    execFileSync('node', ['.harness/verify-loop.mjs'], { cwd: dir, stdio: 'pipe' });
 
     const upOut = execFileSync('node', [bin, 'upgrade', dir, '--tier', 'team'], { encoding: 'utf8' });
     const upJson = JSON.parse(upOut);

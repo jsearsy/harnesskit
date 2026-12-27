@@ -21,9 +21,14 @@ const PROJECT_ROOT = path.resolve(ROOT, '../..');
 
 function makeTempRepo(prefix = 'harnesskit-hardening-') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.mkdirSync(path.join(dir, 'test'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'test/basic.test.mjs'),
+    `import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('basic', () => assert.equal(2 * 2, 4));\n`
+  );
   fs.writeFileSync(
     path.join(dir, 'package.json'),
-    JSON.stringify({ name: 'sample-sim', scripts: { test: 'node -e "process.exit(0)"' } }, null, 2)
+    JSON.stringify({ name: 'sample-sim', scripts: { test: 'node --test' } }, null, 2)
   );
   return dir;
 }
@@ -33,7 +38,18 @@ test('Hardening #1: Cyclic graph.json fails audit (never 100/100), exposes Confi
   try {
     scaffoldRepo(dir);
 
-    // Baseline valid graph passes L5 & L6 -> 100/100
+    // Static setup alone (0 runtime runs) caps at <= 55/100 and Level <= 4
+    const staticBaseline = auditRepo(dir);
+    assert.ok(staticBaseline.score <= 55);
+    assert.ok(staticBaseline.maturityLevel <= 4);
+    assert.ok(staticBaseline.capabilities.unverified.includes('stop_hook_live_execution'));
+
+    // Record real runtime evidence (failure attribution + live verify-loop pass) -> 100/100
+    logFailureAttribution(dir, {
+      layer: 'graph',
+      symptom: 'Verified graph audit baseline',
+      fixArtifact: '.harness/graph.json',
+    });
     const baseline = auditRepo(dir);
     assert.equal(baseline.score, 100);
     assert.equal(baseline.capabilities.configuredCount > 0, true);

@@ -69,9 +69,13 @@ export function hashFailure(command, output) {
  * Compute a fast, deterministic workspace tree hash excluding `.harness/` and `.git/`
  * so edits by the user or agent reliably re-arm a tripped circuit breaker.
  */
-export function computeWorkspaceTreeHash(repoDir) {
+export function computeWorkspaceTreeHash(repoDir, { verifyCmd = '' } = {}) {
   const absDir = path.resolve(repoDir || process.cwd());
   const hash = createHash('sha256');
+  const maxBuf = 32 * 1024 * 1024;
+  if (verifyCmd) {
+    hash.update(`verify_cmd:${verifyCmd}\n`);
+  }
 
   if (fs.existsSync(path.join(absDir, '.git'))) {
     try {
@@ -82,6 +86,7 @@ export function computeWorkspaceTreeHash(repoDir) {
           stdio: ['ignore', 'pipe', 'ignore'],
           encoding: 'utf8',
           timeout: 3000,
+          maxBuffer: maxBuf,
         }).trim();
       } catch {
         // unborn HEAD
@@ -92,7 +97,8 @@ export function computeWorkspaceTreeHash(repoDir) {
         cwd: absDir,
         stdio: ['ignore', 'pipe', 'ignore'],
         encoding: 'utf8',
-        timeout: 3000,
+        timeout: 10000,
+        maxBuffer: maxBuf,
       });
       const lines = status
         .split(/\r?\n/)
@@ -103,7 +109,7 @@ export function computeWorkspaceTreeHash(repoDir) {
         })
         .sort();
 
-      for (const line of lines.slice(0, 200)) {
+      for (const line of lines) {
         const rel = line.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
         hash.update(`st:${line}\n`);
         const full = path.join(absDir, rel);
@@ -130,7 +136,7 @@ export function computeWorkspaceTreeHash(repoDir) {
   // Non-git fallback: walk files excluding .harness/, .git/, node_modules/
   const files = [];
   function walk(dir, depth = 0) {
-    if (depth > 8 || files.length >= 500) return;
+    if (depth > 10) return;
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -139,7 +145,6 @@ export function computeWorkspaceTreeHash(repoDir) {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
-      if (files.length >= 500) break;
       if (TREE_IGNORE_DIRS.has(ent.name)) continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {

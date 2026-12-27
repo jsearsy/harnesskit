@@ -16,11 +16,30 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { auditRepo, detectRepoStack } from './audit.mjs';
+import {
+  CLAUDE_STOP_HOOK_COMMAND,
+  DEFAULT_DENY_RULES,
+  auditRepo,
+  detectRepoStack,
+  findMatchingDenyRule,
+  matchesDenyRule,
+} from './audit.mjs';
 import { DEFAULT_DEPARTMENTS, scaffoldSubharnesses } from './subharness.mjs';
-import { parseJsonc, stripJsonComments } from './jsonc.mjs';
+import {
+  appendJsoncArrayItems,
+  parseJsonc,
+  setJsoncObjectProperty,
+  stripJsonComments,
+} from './jsonc.mjs';
 
-export { parseJsonc, stripJsonComments };
+export {
+  CLAUDE_STOP_HOOK_COMMAND,
+  DEFAULT_DENY_RULES,
+  findMatchingDenyRule,
+  matchesDenyRule,
+  parseJsonc,
+  stripJsonComments,
+};
 export const VALID_TIERS = ['starter', 'team', 'org'];
 
 const OPERATOR_LOCAL_EXAMPLE = {
@@ -44,36 +63,46 @@ function buildVerifyLoopScript(stack) {
 
   return `#!/usr/bin/env node
 /**
- * HarnessKit Core v1.3.0 — Strict CI Verifier & Thin Claude Stop-Hook Adapter
- * with Volatile Output Normalization, Per-Task State & Fail-Closed Circuit-Breaker.
+ * HarnessKit Core v1.3.1 — Strict CI Verifier & Thin Claude Stop-Hook Adapter
+ * with Volatile Output Normalization, Per-Task State, 32 MB Buffer, Distinct Timeout
+ * Reporting, and Tree-Hash-Bound Circuit-Breaker.
  *
  * Modes:
  *   - Default / --strict (CI, pre-push, CLI):
  *       ALWAYS exits non-zero (exit 2 on failure/unconfigured, exit 1 on breaker trip or timeout).
  *       NEVER tricks CI runners with exit 0 on a failed test!
  *   - --claude-stop-adapter (wired into .claude/settings.json -> hooks.Stop):
- *       Reads/writes per-task state (.harness/loop-state.<taskId>.json via --task-id <id>
- *       or HARNESS_TASK_ID; falls back cleanly to worktree or .harness/.loop-state.json),
- *       persists { status: "FAILED_BREAKER_TRIPPED", exitReason, fingerprint, treeHash },
- *       and emits Claude's single bounded exit 0 release signal ONLY in this explicit adapter mode.
+ *       Resolves repo root via CLAUDE_PROJECT_DIR (safe from nested subdirectories),
+ *       reads hook JSON from stdin (stop_hook_active), persists per-task state
+ *       (.harness/loop-state.<taskId>.json), emits structured { continue: true, systemMessage }
+ *       JSON on stdout when tripped, and STAYS RELEASED while treeHash === releasedTreeHash
+ *       until repo files change or --reset-breaker is run.
  *
  * Custom Verification Override:
  *   - Set HARNESS_VERIFY_CMD="<your command>" in the environment, OR
  *   - Create .harness/verify.cmd with one verification command per line (lines starting with # ignored).
+ *   - Set HARNESS_VERIFY_TIMEOUT_MS="<ms>" to override the 300000 ms (5 min) timeout.
  *   - Pass --reset-breaker [--task-id <id>] to clear a tripped breaker state.
  */
 
-import { execFileSync, execSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const COMMANDS = ${cmdListJson};
 const VERIFY_CMD_UNCONFIGURED = ${unconfigured ? 'true' : 'false'};
 const MAX_ITERATIONS = Number(process.env.HARNESS_MAX_ITERATIONS || 8);
 const MAX_SAME_ERROR = Number(process.env.HARNESS_MAX_SAME_ERROR || 3);
-const CMD_TIMEOUT_MS = Number(process.env.HARNESS_VERIFY_TIMEOUT_MS || 120000);
-const HARNESS_DIR = path.resolve('.harness');
+const CMD_TIMEOUT_MS = Number(process.env.HARNESS_VERIFY_TIMEOUT_MS || 300000);
+const MAX_BUFFER_BYTES = Number(process.env.HARNESS_VERIFY_MAX_BUFFER || 32 * 1024 * 1024);
+const HASH_TAIL_BYTES = 65536;
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = process.env.CLAUDE_PROJECT_DIR
+  ? path.resolve(process.env.CLAUDE_PROJECT_DIR)
+  : path.resolve(SCRIPT_DIR, '..');
+const HARNESS_DIR = path.join(REPO_ROOT, '.harness');
 const VERIFY_CMD_FILE = path.join(HARNESS_DIR, 'verify.cmd');
 const FAILURE_LOG_PATH = path.join(HARNESS_DIR, 'failure-log.jsonl');
 const ARGS = process.argv.slice(2);
@@ -102,10 +131,10 @@ function sanitizeTaskId(raw) {
 
 function detectWorktreeTaskId() {
   try {
-    const dotGit = path.resolve('.git');
+    const dotGit = path.join(REPO_ROOT, '.git');
     if (fs.existsSync(dotGit) && fs.statSync(dotGit).isFile()) {
       const content = fs.readFileSync(dotGit, 'utf8').trim();
-      const m = content.match(/gitdir:\s*(.+)$/im);
+      const m = content.match(/gitdir:\\s*(.+)$/im);
       if (m) {
         const base = path.basename(m[1].trim());
         const safe = sanitizeTaskId(base);
@@ -123,6 +152,46 @@ const TASK_ID = sanitizeTaskId(RAW_TASK_ID);
 const STATE_PATH = TASK_ID
   ? path.join(HARNESS_DIR, \`loop-state.\${TASK_ID}.json\`)
   : path.join(HARNESS_DIR, '.loop-state.json');
+
+async function readHookStdin() {
+  if (!CLAUDE_STOP_ADAPTER || process.stdin.isTTY) return {};
+  return await new Promise((resolve) => {
+    let buf = '';
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.removeAllListeners();
+      try {
+        process.stdin.pause();
+      } catch {
+        // ignore pause errors
+      }
+      const trimmed = buf.trim();
+      if (!trimmed) return resolve({});
+      try {
+        const parsed = JSON.parse(trimmed);
+        resolve(parsed && typeof parsed === 'object' ? parsed : {});
+      } catch {
+        resolve({});
+      }
+    };
+    const timer = setTimeout(finish, 100);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      buf += chunk;
+      if (buf.length > 65536) finish();
+    });
+    process.stdin.on('end', finish);
+    process.stdin.on('error', finish);
+    process.stdin.resume();
+  });
+}
+
+function emitStopAdapterRelease(systemMessage) {
+  process.stdout.write(JSON.stringify({ continue: true, systemMessage }) + '\\n');
+}
 
 function resolveRuntimeCommands() {
   const envCmd = String(process.env.HARNESS_VERIFY_CMD || '').trim();
@@ -152,6 +221,7 @@ function emptyState(extra = {}) {
     exitReason: null,
     fingerprint: null,
     treeHash: null,
+    releasedTreeHash: null,
     taskId: TASK_ID || null,
     iterations: [],
     tripped: false,
@@ -201,13 +271,17 @@ function normalizeFailureOutput(text) {
 }
 
 function sigOf(cmd, out) {
-  const norm = (String(cmd || '').trim() + '::' + normalizeFailureOutput(out).slice(0, 600));
+  const tail = String(out || '').slice(-HASH_TAIL_BYTES);
+  const norm = (String(cmd || '').trim() + '::' + normalizeFailureOutput(tail).slice(0, 600));
   return createHash('sha256').update(norm, 'utf8').digest('hex').slice(0, 16);
 }
 
-function computeWorkspaceTreeHash() {
-  const absDir = process.cwd();
+function computeWorkspaceTreeHash(effectiveCmdKey = '') {
+  const absDir = REPO_ROOT;
   const hash = createHash('sha256');
+  if (effectiveCmdKey) {
+    hash.update('verify_cmd:' + effectiveCmdKey + '\\n');
+  }
   if (fs.existsSync(path.join(absDir, '.git'))) {
     try {
       let head = 'no-head';
@@ -217,6 +291,7 @@ function computeWorkspaceTreeHash() {
           stdio: ['ignore', 'pipe', 'ignore'],
           encoding: 'utf8',
           timeout: 3000,
+          maxBuffer: MAX_BUFFER_BYTES,
         }).trim();
       } catch {
         // unborn HEAD
@@ -226,7 +301,8 @@ function computeWorkspaceTreeHash() {
         cwd: absDir,
         stdio: ['ignore', 'pipe', 'ignore'],
         encoding: 'utf8',
-        timeout: 3000,
+        timeout: 10000,
+        maxBuffer: MAX_BUFFER_BYTES,
       });
       const lines = status
         .split(/\\r?\\n/)
@@ -236,7 +312,7 @@ function computeWorkspaceTreeHash() {
           return !rel.startsWith('.harness/') && rel !== '.harness';
         })
         .sort();
-      for (const line of lines.slice(0, 200)) {
+      for (const line of lines) {
         const rel = line.slice(3).replace(/^"|"$/g, '').split(' -> ').pop();
         hash.update('st:' + line + '\\n');
         const full = path.join(absDir, rel);
@@ -258,7 +334,7 @@ function computeWorkspaceTreeHash() {
   }
   const files = [];
   function walk(dir, depth = 0) {
-    if (depth > 8 || files.length >= 500) return;
+    if (depth > 10) return;
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -267,7 +343,6 @@ function computeWorkspaceTreeHash() {
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
-      if (files.length >= 500) break;
       if (TREE_IGNORE_DIRS.has(ent.name)) continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) walk(full, depth + 1);
@@ -327,9 +402,9 @@ function appendCircuitBreakerFailure(cmd, reason, attempts, sig, out) {
     const record = {
       id,
       ts: new Date().toISOString(),
-      category: 'loop-breaker',
+      category: reason === 'TIMEOUT' ? 'verify-timeout' : 'loop-breaker',
       layer: 'loop',
-      issue: \`Verify loop circuit-breaker tripped (\${reason}) on "\${scrubSecrets(cmd)}" (attempts=\${attempts}, sig=\${sig}): \${excerpt}\`.slice(0, 500),
+      issue: \`Verify loop \${reason === 'TIMEOUT' ? 'timed out' : 'circuit-breaker tripped'} (\${reason}) on "\${scrubSecrets(cmd)}" (attempts=\${attempts}, sig=\${sig}): \${excerpt}\`.slice(0, 500),
       fix: '',
       status: 'open',
       promotedRuleId: null,
@@ -346,6 +421,9 @@ if (RESET_BREAKER) {
   process.exit(0);
 }
 
+const HOOK_INPUT = await readHookStdin();
+const STOP_HOOK_ACTIVE = Boolean(HOOK_INPUT && HOOK_INPUT.stop_hook_active === true);
+
 const RUNTIME = resolveRuntimeCommands();
 if (RUNTIME.unconfigured || !Array.isArray(RUNTIME.commands) || RUNTIME.commands.length === 0) {
   console.error(
@@ -356,203 +434,350 @@ if (RUNTIME.unconfigured || !Array.isArray(RUNTIME.commands) || RUNTIME.commands
   process.exit(2);
 }
 
-for (const cmd of RUNTIME.commands) {
-  try {
-    execSync(cmd, { stdio: 'pipe', encoding: 'utf8', timeout: CMD_TIMEOUT_MS });
-  } catch (err) {
-    const timedOut = Boolean(err?.killed || err?.signal === 'SIGTERM' || err?.code === 'ETIMEDOUT');
-    const out = [err.stdout, err.stderr, err.message].filter(Boolean).join('\\n').slice(-2000);
-    const sig = sigOf(cmd, out);
-    const treeHash = computeWorkspaceTreeHash();
-    const nowIso = new Date().toISOString();
-    const state = loadState();
-    const iterEntry = { at: nowIso, command: cmd, signature: sig, treeHash, timedOut };
+const EFFECTIVE_VERIFY_KEY = RUNTIME.commands.join('\\n');
 
-    // Fail-closed handling when a previous trip is still recorded
-    if (state.tripped) {
-      const prevSig = state.trippedFingerprint || state.trippedSignature || state.fingerprint;
-      const sameFailure = Boolean(prevSig) && sig === prevSig;
-      const sameTree = Boolean(state.trippedTreeHash) && treeHash === state.trippedTreeHash;
+// In --claude-stop-adapter mode, stay released until repo files or effective verify command change (or --reset-breaker is run)
+if (CLAUDE_STOP_ADAPTER) {
+  const preState = loadState();
+  const currentTreeHash = computeWorkspaceTreeHash(EFFECTIVE_VERIFY_KEY);
+  const releasedHash = preState.releasedTreeHash || (preState.tripped ? preState.trippedTreeHash : null);
 
-      if (!sameFailure || !sameTree) {
-        const rearmReason =
-          !sameFailure && !sameTree
-            ? 'new failure signature and workspace changed'
-            : !sameFailure
-              ? 'new failure signature'
-              : 'workspace changed';
-        saveState(emptyState({ status: 'FAILING', fingerprint: sig, treeHash, iterations: [iterEntry], rearmedAt: nowIso, rearmReason }));
-        console.error(
-          \`[HarnessKit Circuit Breaker] Re-armed (\${rearmReason}). Failing closed (exit 2) so new regressions are never silently passed.\\n\` +
-          \`Verification failed on "\${cmd}" (attempt 1/\${MAX_ITERATIONS}, sig \${sig}):\\n\\n\${out}\`
-        );
-        process.exit(2);
-      }
-
-      if (!CLAUDE_STOP_ADAPTER) {
-        console.error(
-          \`[HarnessKit Strict Verifier] FAILED_BREAKER_TRIPPED (\${state.exitReason || state.trippedReason}, sig=\${sig}, tree=\${state.trippedTreeHash}).\\n\` +
-          \`Strict mode NEVER returns exit 0 on failure. Exiting 1.\\nLast failed command: \${cmd}\\n\${out}\`
-        );
-        process.exit(1);
-      }
-
-      if (state.escalationEmitted) {
-        console.error(
-          \`[HarnessKit Circuit Breaker] Single escalation already emitted for signature (\${sig}) on unchanged workspace (\${state.trippedTreeHash}).\\n\` +
-          \`Failing closed (exit 2) — fix the underlying error or run 'node .harness/verify-loop.mjs --reset-breaker' to clear.\\n\` +
-          \`Last failed command: \${cmd}\\n\${out}\`
-        );
-        process.exit(2);
-      }
-    }
-
-    state.iterations.push(iterEntry);
-    state.iterations = state.iterations.slice(-25);
-
-    const sigs = state.iterations.map((i) => i.signature);
-    let same = 0;
-    for (let i = sigs.length - 1; i >= 0 && sigs[i] === sig; i--) same++;
-    const oscillating =
-      sigs.length >= 4 &&
-      sigs[sigs.length - 1] === sigs[sigs.length - 3] &&
-      sigs[sigs.length - 2] === sigs[sigs.length - 4] &&
-      sigs[sigs.length - 1] !== sigs[sigs.length - 2];
-
-    if (timedOut || same >= MAX_SAME_ERROR || oscillating || state.iterations.length >= MAX_ITERATIONS) {
-      const reason = timedOut
-        ? 'timeout'
-        : oscillating
-          ? 'oscillating'
-          : same >= MAX_SAME_ERROR
-            ? \`stalled \${same}x\`
-            : \`max-iterations \${state.iterations.length}/\${MAX_ITERATIONS}\`;
-      state.status = 'FAILED_BREAKER_TRIPPED';
-      state.exitReason = reason;
-      state.fingerprint = sig;
-      state.treeHash = treeHash;
-      state.taskId = TASK_ID || null;
-      state.tripped = true;
-      state.trippedReason = reason;
-      state.trippedAt = nowIso;
-      state.trippedFingerprint = sig;
-      state.trippedSignature = sig;
-      state.trippedTreeHash = treeHash;
-      state.escalationEmitted = CLAUDE_STOP_ADAPTER;
-      saveState(state);
-      appendCircuitBreakerFailure(cmd, reason, state.iterations.length, sig, out);
-
-      if (!CLAUDE_STOP_ADAPTER) {
-        console.error(
-          \`[HarnessKit Strict Verifier] FAILED_BREAKER_TRIPPED (reason=\${reason}, attempts=\${state.iterations.length}, sig=\${sig}).\\n\` +
-          \`Strict CI mode ALWAYS exits non-zero (exit 1) on failure/timeout/breaker trip.\\n\` +
-          \`Last failed command: \${cmd}\\n\${out}\`
-        );
-        process.exit(1);
-      }
-
-      console.error(
-        \`[HarnessKit Circuit Breaker] Stopping Claude Stop-hook loop once to protect token budget (reason=\${reason}, attempts=\${state.iterations.length}, same=\${same}, oscillating=\${oscillating}, sig=\${sig}).\\n\` +
-        \`State persisted as FAILED_BREAKER_TRIPPED in \${path.relative(process.cwd(), STATE_PATH)}.\\n\` +
-        \`Single escalation emitted (exit 0) for --claude-stop-adapter. Any new failure, workspace edit, or repeat run will fail closed (exit 2).\\n\` +
-        \`Last failed command: \${cmd}\\n\${out}\`
-      );
-      process.exit(0); // Explicit --claude-stop-adapter single bounded release signal
-    }
-
-    state.status = 'FAILING';
-    state.fingerprint = sig;
-    state.treeHash = treeHash;
-    saveState(state);
-    console.error(
-      \`[HarnessKit Verifier] Verification failed on "\${cmd}" (attempt \${state.iterations.length}/\${MAX_ITERATIONS}, sig \${sig}). Fix the errors below:\\n\\n\${out}\`
+  if (preState.tripped && releasedHash && currentTreeHash === releasedHash) {
+    const reasonLabel = preState.exitReason || preState.trippedReason || 'breaker tripped';
+    emitStopAdapterRelease(
+      \`HarnessKit circuit breaker tripped (\${reasonLabel}). Verification paused until repo files change or --reset-breaker is run.\`
     );
-    process.exit(2);
+    console.error(
+      \`[HarnessKit Circuit Breaker] Staying released for unchanged workspace (\${releasedHash}, reason=\${reasonLabel}). Edit repo files or run --reset-breaker to re-arm.\`
+    );
+    process.exit(0);
+  }
+
+  if (STOP_HOOK_ACTIVE && preState.treeHash && currentTreeHash === preState.treeHash && preState.status !== 'PASSED' && preState.status !== 'IDLE' && preState.status !== 'RESET') {
+    preState.releasedTreeHash = currentTreeHash;
+    saveState(preState);
+    emitStopAdapterRelease(
+      \`HarnessKit circuit breaker paused (stop_hook_active with unchanged files, tree=\${currentTreeHash}). Verification paused until repo files change or --reset-breaker is run.\`
+    );
+    console.error(
+      \`[HarnessKit Circuit Breaker] stop_hook_active=true with unchanged workspace (\${currentTreeHash}). Staying released until files change.\`
+    );
+    process.exit(0);
   }
 }
 
-saveState(emptyState({ status: 'PASSED', lastPassedAt: new Date().toISOString() }));
+for (const cmd of RUNTIME.commands) {
+  const run = spawnSync(cmd, {
+    cwd: REPO_ROOT,
+    shell: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    timeout: CMD_TIMEOUT_MS,
+    maxBuffer: MAX_BUFFER_BYTES,
+  });
+
+  if (run.status === 0 && !run.error) {
+    continue;
+  }
+
+  const errCode = run.error?.code || null;
+  const errMsg = run.error?.message || '';
+  const rawStdout = typeof run.stdout === 'string' ? run.stdout : '';
+  const rawStderr = typeof run.stderr === 'string' ? run.stderr : '';
+  const combinedTail = [rawStdout, rawStderr, errMsg].filter(Boolean).join('\\n').slice(-HASH_TAIL_BYTES);
+  const out = combinedTail.slice(-2000);
+  const stderrTail = rawStderr.slice(-2000);
+
+  const isOverflow = errCode === 'ENOBUFS' || /maxBuffer/i.test(errMsg);
+  const isTimeout =
+    !isOverflow && (errCode === 'ETIMEDOUT' || run.signal === 'SIGTERM' || run.signal === 'SIGKILL');
+  const isMissingExecutable =
+    !isOverflow &&
+    !isTimeout &&
+    (errCode === 'ENOENT' ||
+      run.status === 127 ||
+      /not found|is not recognized as an internal or external command|cannot find the path/i.test(stderrTail));
+  const failureKind = isOverflow
+    ? 'OUTPUT_OVERFLOW'
+    : isTimeout
+      ? 'TIMEOUT'
+      : isMissingExecutable
+        ? 'MISSING_EXECUTABLE'
+        : 'NONZERO_EXIT';
+
+  const sig = sigOf(cmd, combinedTail);
+  const treeHash = computeWorkspaceTreeHash(EFFECTIVE_VERIFY_KEY);
+  const nowIso = new Date().toISOString();
+  const state = loadState();
+  const iterEntry = {
+    at: nowIso,
+    command: cmd,
+    signature: sig,
+    treeHash,
+    failureKind,
+    exitCode: run.status,
+    timedOut: isTimeout,
+  };
+
+  // Distinct OUTPUT_OVERFLOW and TIMEOUT handling: never mislabel as oscillation or stall
+  if (isOverflow || isTimeout) {
+    const kind = isOverflow ? 'OUTPUT_OVERFLOW' : 'TIMEOUT';
+    state.iterations.push(iterEntry);
+    state.iterations = state.iterations.slice(-25);
+    state.status = kind;
+    state.exitReason = kind;
+    state.failureKind = kind;
+    state.fingerprint = sig;
+    state.treeHash = treeHash;
+    state.releasedTreeHash = CLAUDE_STOP_ADAPTER ? treeHash : null;
+    state.taskId = TASK_ID || null;
+    state.tripped = true;
+    state.trippedReason = kind;
+    state.trippedAt = nowIso;
+    state.trippedFingerprint = sig;
+    state.trippedSignature = sig;
+    state.trippedTreeHash = treeHash;
+    if (isTimeout) state.timeoutMs = CMD_TIMEOUT_MS;
+    if (isOverflow) state.maxBufferBytes = MAX_BUFFER_BYTES;
+    state.escalationEmitted = CLAUDE_STOP_ADAPTER;
+    saveState(state);
+    appendCircuitBreakerFailure(cmd, kind, state.iterations.length, sig, out);
+
+    if (!CLAUDE_STOP_ADAPTER) {
+      if (isOverflow) {
+        console.error(
+          \`[HarnessKit Strict Verifier] OUTPUT_OVERFLOW (status=OUTPUT_OVERFLOW, exitReason=OUTPUT_OVERFLOW, maxBuffer=\${MAX_BUFFER_BYTES} bytes).\\n\` +
+          \`Command exceeded output buffer: \${cmd}\\n\` +
+          \`Raise HARNESS_VERIFY_MAX_BUFFER or reduce verbose test output.\\n\${out}\`
+        );
+      } else {
+        console.error(
+          \`[HarnessKit Strict Verifier] TIMEOUT (status=TIMEOUT, exitReason=TIMEOUT, timeoutMs=\${CMD_TIMEOUT_MS}, attempts=\${state.iterations.length}).\\n\` +
+          \`Command timed out: \${cmd}\\n\` +
+          \`Raise HARNESS_VERIFY_TIMEOUT_MS if this test suite legitimately needs longer.\\n\${out}\`
+        );
+      }
+      process.exit(1);
+    }
+
+    const stopMsg = isOverflow
+      ? \`HarnessKit verification exceeded output buffer limit (\${MAX_BUFFER_BYTES} bytes, status: OUTPUT_OVERFLOW). Verification paused until repo files change or --reset-breaker is run.\`
+      : \`HarnessKit verification timed out after \${CMD_TIMEOUT_MS}ms (status: TIMEOUT). Verification paused until repo files change or --reset-breaker is run.\`;
+    emitStopAdapterRelease(stopMsg);
+    console.error(
+      \`[HarnessKit Verifier] \${kind} on "\${cmd}". State persisted as \${kind} in \${path.relative(REPO_ROOT, STATE_PATH)}.\`
+    );
+    process.exit(0);
+  }
+
+  // Handling when a previous trip is still recorded
+  if (state.tripped) {
+    const prevSig = state.trippedFingerprint || state.trippedSignature || state.fingerprint;
+    const prevTree = state.releasedTreeHash || state.trippedTreeHash;
+    const sameFailure = Boolean(prevSig) && sig === prevSig;
+    const sameTree = Boolean(prevTree) && treeHash === prevTree;
+
+    if (!sameFailure || !sameTree) {
+      const rearmReason =
+        !sameFailure && !sameTree
+          ? 'new failure signature and workspace changed'
+          : !sameFailure
+            ? 'new failure signature'
+            : 'workspace changed';
+      saveState(
+        emptyState({
+          status: 'FAILING',
+          failureKind,
+          fingerprint: sig,
+          treeHash,
+          iterations: [iterEntry],
+          rearmedAt: nowIso,
+          rearmReason,
+        })
+      );
+      console.error(
+        \`[HarnessKit Circuit Breaker] Re-armed (\${rearmReason}). Failing closed (exit 2) so new regressions are never silently passed.\\n\` +
+        \`Verification failed [\${failureKind}] on "\${cmd}" (attempt 1/\${MAX_ITERATIONS}, sig \${sig}):\\n\\n\${out}\`
+      );
+      process.exit(2);
+    }
+
+    if (!CLAUDE_STOP_ADAPTER) {
+      console.error(
+        \`[HarnessKit Strict Verifier] FAILED_BREAKER_TRIPPED (\${state.exitReason || state.trippedReason}, failureKind=\${failureKind}, sig=\${sig}, tree=\${prevTree}).\\n\` +
+        \`Strict mode NEVER returns exit 0 on failure. Exiting 1.\\nLast failed command: \${cmd}\\n\${out}\`
+      );
+      process.exit(1);
+    }
+
+    state.releasedTreeHash = treeHash;
+    saveState(state);
+    emitStopAdapterRelease(
+      \`HarnessKit circuit breaker tripped (\${state.exitReason || state.trippedReason}). Verification paused until repo files change or --reset-breaker is run.\`
+    );
+    console.error(
+      \`[HarnessKit Circuit Breaker] Staying released for unchanged workspace (\${prevTree}, sig=\${sig}). Edit repo files or run --reset-breaker to re-arm.\`
+    );
+    process.exit(0);
+  }
+
+  state.iterations.push(iterEntry);
+  state.iterations = state.iterations.slice(-25);
+
+  const sigs = state.iterations.map((i) => i.signature);
+  let same = 0;
+  for (let i = sigs.length - 1; i >= 0 && sigs[i] === sig; i--) same++;
+  const oscillating =
+    sigs.length >= 4 &&
+    sigs[sigs.length - 1] === sigs[sigs.length - 3] &&
+    sigs[sigs.length - 2] === sigs[sigs.length - 4] &&
+    sigs[sigs.length - 1] !== sigs[sigs.length - 2];
+
+  if (same >= MAX_SAME_ERROR || oscillating || state.iterations.length >= MAX_ITERATIONS) {
+    const reason = oscillating
+      ? 'oscillating'
+      : same >= MAX_SAME_ERROR
+        ? \`stalled \${same}x\`
+        : \`max-iterations \${state.iterations.length}/\${MAX_ITERATIONS}\`;
+    state.status = 'FAILED_BREAKER_TRIPPED';
+    state.exitReason = reason;
+    state.failureKind = failureKind;
+    state.fingerprint = sig;
+    state.treeHash = treeHash;
+    state.releasedTreeHash = CLAUDE_STOP_ADAPTER ? treeHash : null;
+    state.taskId = TASK_ID || null;
+    state.tripped = true;
+    state.trippedReason = reason;
+    state.trippedAt = nowIso;
+    state.trippedFingerprint = sig;
+    state.trippedSignature = sig;
+    state.trippedTreeHash = treeHash;
+    state.escalationEmitted = CLAUDE_STOP_ADAPTER;
+    saveState(state);
+    appendCircuitBreakerFailure(cmd, reason, state.iterations.length, sig, out);
+
+    if (!CLAUDE_STOP_ADAPTER) {
+      console.error(
+        \`[HarnessKit Strict Verifier] FAILED_BREAKER_TRIPPED (reason=\${reason}, failureKind=\${failureKind}, attempts=\${state.iterations.length}, sig=\${sig}).\\n\` +
+        \`Strict CI mode ALWAYS exits non-zero (exit 1) on failure/timeout/breaker trip.\\n\` +
+        \`Last failed command: \${cmd}\\n\${out}\`
+      );
+      process.exit(1);
+    }
+
+    emitStopAdapterRelease(
+      \`HarnessKit circuit breaker tripped (\${reason}). Verification paused until repo files change or --reset-breaker is run.\`
+    );
+    console.error(
+      \`[HarnessKit Circuit Breaker] Stopping Claude Stop-hook loop to protect token budget (reason=\${reason}, failureKind=\${failureKind}, attempts=\${state.iterations.length}, same=\${same}, oscillating=\${oscillating}, sig=\${sig}).\\n\` +
+      \`State persisted as FAILED_BREAKER_TRIPPED in \${path.relative(REPO_ROOT, STATE_PATH)}.\\n\` +
+      \`Verification paused until repo files change or --reset-breaker is run.\\n\` +
+      \`Last failed command: \${cmd}\\n\${out}\`
+    );
+    process.exit(0);
+  }
+
+  state.status = 'FAILING';
+  state.failureKind = failureKind;
+  state.fingerprint = sig;
+  state.treeHash = treeHash;
+  saveState(state);
+  console.error(
+    \`[HarnessKit Verifier] Verification failed [\${failureKind}] on "\${cmd}" (attempt \${state.iterations.length}/\${MAX_ITERATIONS}, sig \${sig}). Fix the errors below:\\n\\n\${out}\`
+  );
+  process.exit(2);
+}
+
+saveState(
+  emptyState({
+    status: 'PASSED',
+    failureKind: null,
+    treeHash: computeWorkspaceTreeHash(EFFECTIVE_VERIFY_KEY),
+    lastPassedAt: new Date().toISOString(),
+  })
+);
 process.exit(0);
 `;
 }
 
-function dedupeHookEntries(entries) {
-  if (!Array.isArray(entries)) return [];
-  const seen = new Set();
-  const out = [];
-  for (const entry of entries) {
-    const key = JSON.stringify(entry);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(entry);
-  }
-  return out;
+const REQUIRED_SETTINGS_ENV = {
+  CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: '8',
+  HARNESS_MAX_ITERATIONS: '8',
+  HARNESS_MAX_SAME_ERROR: '3',
+};
+
+function buildStopHookEntry() {
+  return {
+    hooks: [
+      {
+        type: 'command',
+        command: CLAUDE_STOP_HOOK_COMMAND,
+      },
+    ],
+  };
 }
 
-function buildSettingsJson(existingSettings = null) {
-  const base =
-    existingSettings && typeof existingSettings === 'object' && !Array.isArray(existingSettings)
-      ? structuredClone(existingSettings)
-      : {};
-
-  base.permissions =
-    base.permissions && typeof base.permissions === 'object' && !Array.isArray(base.permissions)
-      ? base.permissions
-      : {};
-
-  // Preserve pre-existing permissions.allow without duplicates
-  if (Array.isArray(base.permissions.allow)) {
-    base.permissions.allow = [...new Set(base.permissions.allow)];
+/**
+ * Merge HarnessKit's required deny walls, env caps, and $CLAUDE_PROJECT_DIR Stop hook
+ * into an existing `.claude/settings.json` (JSON or JSONC) while preserving all existing
+ * rules, URLs, trailing commas, and comments verbatim.
+ */
+export function mergeClaudeSettings(existingRaw = null, existingSettings = null) {
+  if (typeof existingRaw !== 'string' || existingRaw.trim().length === 0) {
+    const fresh = {
+      permissions: {
+        deny: [...DEFAULT_DENY_RULES],
+      },
+      env: { ...REQUIRED_SETTINGS_ENV },
+      hooks: {
+        Stop: [buildStopHookEntry()],
+      },
+    };
+    return JSON.stringify(fresh, null, 2) + '\n';
   }
-  if (Array.isArray(base.permissions.ask)) {
-    base.permissions.ask = [...new Set(base.permissions.ask)];
-  }
 
-  const existingDeny = Array.isArray(base.permissions.deny) ? base.permissions.deny : [];
-  const requiredDeny = [
-    'Read(.env)',
-    'Read(.env.*)',
-    'Edit(.env)',
-    'Edit(.env.*)',
-    'Read(**/*.pem)',
-    'Read(**/*.key)',
-    'Bash(rm -rf /*)',
-    'Bash(git push --force*)',
-    'Bash(git reset --hard*)',
-  ];
-  base.permissions.deny = [...new Set([...existingDeny, ...requiredDeny])];
+  const parsed = existingSettings || parseJsonc(existingRaw);
+  let text = existingRaw;
 
-  base.env = {
-    ...(base.env && typeof base.env === 'object' && !Array.isArray(base.env) ? base.env : {}),
-    CLAUDE_CODE_STOP_HOOK_BLOCK_CAP: base.env?.CLAUDE_CODE_STOP_HOOK_BLOCK_CAP || '8',
-    HARNESS_MAX_ITERATIONS: base.env?.HARNESS_MAX_ITERATIONS || '8',
-    HARNESS_MAX_SAME_ERROR: base.env?.HARNESS_MAX_SAME_ERROR || '3',
-  };
-
-  base.hooks =
-    base.hooks && typeof base.hooks === 'object' && !Array.isArray(base.hooks) ? base.hooks : {};
-  for (const eventName of Object.keys(base.hooks)) {
-    if (Array.isArray(base.hooks[eventName])) {
-      base.hooks[eventName] = dedupeHookEntries(base.hooks[eventName]);
+  // 1. permissions.deny
+  if (!parsed.permissions || typeof parsed.permissions !== 'object' || Array.isArray(parsed.permissions)) {
+    text = setJsoncObjectProperty(text, [], 'permissions', { deny: [...DEFAULT_DENY_RULES] });
+  } else if (!Array.isArray(parsed.permissions.deny)) {
+    text = setJsoncObjectProperty(text, ['permissions'], 'deny', [...DEFAULT_DENY_RULES]);
+  } else {
+    const existingDenySet = new Set(parsed.permissions.deny);
+    const missingDeny = DEFAULT_DENY_RULES.filter((rule) => !existingDenySet.has(rule));
+    if (missingDeny.length > 0) {
+      text = appendJsoncArrayItems(text, ['permissions', 'deny'], missingDeny);
     }
   }
 
-  const stopCmd = 'node .harness/verify-loop.mjs --claude-stop-adapter';
-  const existingStop = Array.isArray(base.hooks.Stop) ? dedupeHookEntries(base.hooks.Stop) : [];
-  const hasOurStop = existingStop.some((entry) => JSON.stringify(entry).includes('verify-loop.mjs'));
-  if (!hasOurStop) {
-    existingStop.push({
-      hooks: [
-        {
-          type: 'command',
-          command: stopCmd,
-        },
-      ],
-    });
+  // 2. env defaults
+  if (!parsed.env || typeof parsed.env !== 'object' || Array.isArray(parsed.env)) {
+    text = setJsoncObjectProperty(text, [], 'env', { ...REQUIRED_SETTINGS_ENV });
+  } else {
+    for (const [key, val] of Object.entries(REQUIRED_SETTINGS_ENV)) {
+      if (parsed.env[key] === undefined) {
+        text = setJsoncObjectProperty(text, ['env'], key, val);
+      }
+    }
   }
-  base.hooks.Stop = existingStop;
 
-  return JSON.stringify(base, null, 2) + '\n';
+  // 3. hooks.Stop ($CLAUDE_PROJECT_DIR adapter)
+  if (!parsed.hooks || typeof parsed.hooks !== 'object' || Array.isArray(parsed.hooks)) {
+    text = setJsoncObjectProperty(text, [], 'hooks', { Stop: [buildStopHookEntry()] });
+  } else if (!Array.isArray(parsed.hooks.Stop)) {
+    text = setJsoncObjectProperty(text, ['hooks'], 'Stop', [buildStopHookEntry()]);
+  } else {
+    const hasOurStop = parsed.hooks.Stop.some((entry) => JSON.stringify(entry).includes('verify-loop.mjs'));
+    if (!hasOurStop) {
+      text = appendJsoncArrayItems(text, ['hooks', 'Stop'], [buildStopHookEntry()]);
+    }
+  }
+
+  // Self-verify merged JSONC parses cleanly before returning
+  parseJsonc(text);
+  return text;
 }
 
 function buildGraphJson(stack) {
@@ -737,14 +962,27 @@ function buildSettingsSpecOrBackup(absDir, { dryRun = false } = {}) {
       warning,
     };
   }
+
+  const mergedContent = mergeClaudeSettings(inspected.raw, inspected.settings);
+  let backupRel = null;
+
+  if (inspected.status === 'ok' && mergedContent !== inspected.raw) {
+    backupRel = '.claude/settings.json.bak';
+    if (!dryRun) {
+      const backupAbs = path.join(absDir, backupRel);
+      fs.mkdirSync(path.dirname(backupAbs), { recursive: true });
+      fs.writeFileSync(backupAbs, inspected.raw, 'utf8');
+    }
+  }
+
   return {
     spec: {
       rel: '.claude/settings.json',
-      content: buildSettingsJson(inspected.settings),
+      content: mergedContent,
       mergeExisting: true,
     },
     skippedRel: null,
-    backupRel: null,
+    backupRel,
     warning: null,
   };
 }

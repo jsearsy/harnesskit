@@ -7,7 +7,13 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { auditRepo, formatAuditMarkdown, formatAuditSummary } from '../src/audit.mjs';
+import {
+  auditRepo,
+  formatAuditMarkdown,
+  formatAuditSummary,
+  formatProveReport,
+  proveRepo,
+} from '../src/audit.mjs';
 import {
   formatQuickstartSummary,
   quickstartRepo,
@@ -80,7 +86,7 @@ function hasFlag(name) {
 }
 
 function printHelp() {
-  console.log(`HarnessKit Core v1.3.0 (MIT OSS — $0 Forever)
+  console.log(`HarnessKit Core v1.3.1 (MIT OSS — $0 Forever)
 Deterministic Repo Harness, Strict CI Verifier, DAG Graph & Opt-In Org Kernel
 Published by Hypnotic Assembly LLC
 
@@ -91,6 +97,8 @@ Usage:
                                                 Promote L4 -> L6 Team (DAG + Builder/Reviewer) -> L7 Org (Sub-Harnesses)
   harnesskit audit [dir] [--strict-gates] [--summary] [--json]
                                                 Audit repo maturity (Configured vs. Verified), validate DAG acyclicity/gates & scan nested ICM traps
+  harnesskit prove [dir] [--json]
+                                                Actively prove installed guards (deny rules, $CLAUDE_PROJECT_DIR Stop hook, strict fail-closed verify loop) without mutating source files
   harnesskit init [dir] [--minimal] [--tier <starter|team|org>] [--preset flywheel-org] [--dry-run] [--force] [--json]
                                                 Scaffold lean core files (--minimal = deny walls + verify hook only; --preset flywheel-org = full multi-dept org)
   harnesskit snapshot [dir] [--out <path>] [--name <repoName>] [--include-lessons] [--stdout] [--json]
@@ -175,7 +183,8 @@ try {
     }
   } else if (cmd === 'audit') {
     const dir = args[1] && !args[1].startsWith('-') ? args[1] : process.cwd();
-    const report = auditRepo(dir, { strictGates: hasFlag('--strict-gates') });
+    const strictGates = hasFlag('--strict-gates');
+    const report = auditRepo(dir, { strictGates });
     if (hasFlag('--json')) {
       console.log(JSON.stringify(report, null, 2));
     } else if (hasFlag('--summary')) {
@@ -183,6 +192,18 @@ try {
     } else {
       process.stdout.write(formatAuditMarkdown(report));
     }
+    if (strictGates && !report.strictGatesValid) {
+      process.exit(1);
+    }
+  } else if (cmd === 'prove') {
+    const dir = args[1] && !args[1].startsWith('-') ? args[1] : flagValue('--dir') || process.cwd();
+    const res = proveRepo(dir);
+    if (hasFlag('--json')) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      process.stdout.write(formatProveReport(res));
+    }
+    if (!res.passed) process.exit(1);
   } else if (cmd === 'init') {
     const dir = args[1] && !args[1].startsWith('-') ? args[1] : process.cwd();
     const tier = flagValue('--tier');
