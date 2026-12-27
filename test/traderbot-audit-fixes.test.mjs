@@ -503,8 +503,10 @@ test('Traderbot #7: Default MCP server runs in read-only mode blocking write too
     const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
     assert.doesNotMatch(readme, /buy\.stripe\.com/i);
     assert.doesNotMatch(readme, /\$49/);
-    assert.match(readme, /HarnessKit Core v1\.3\.0/);
-    assert.match(readme, /HA-EVIDENCE-v1/);
+    assert.match(readme, /^# HarnessKit/m);
+    assert.match(readme, /--minimal/);
+    assert.match(readme, /--strict-gates/);
+    assert.match(readme, /--allow-writes/);
 
     // 5. Optional parent monorepo self-audit (when running inside a Level-7 host workspace)
     if (fs.existsSync(path.join(PROJECT_ROOT, '.harness', 'subharnesses'))) {
