@@ -11,7 +11,7 @@
     {
       "registryType": "mcpb",
       "identifier": "https://github.com/jsearsy/harnesskit/releases/download/v1.2.0/harnesskit-1.2.0.mcpb",
-      "fileSha256": "a47380b5e87faeb2d681e07563030bfa32c7e6fceccf1a928f5844de0d5bc750",
+      "fileSha256": "9b361ea9470de625c72acc4fdc6bbea2cfbf8e2d7b7adbf34351622af8967e35",
       "transport": {
         "type": "stdio"
       }

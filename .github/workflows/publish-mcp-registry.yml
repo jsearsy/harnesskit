@@ -23,40 +23,39 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build deterministic MCPB bundle & verify SHA-256 matches server.json
-        id: mcpb
+      - name: Build deterministic MCPB bundle & verify SHA-256 against server.json
+        id: build_mcpb
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          BUNDLE="/tmp/harnesskit-${VERSION}.mcpb"
-          node scripts/build-mcpb.mjs "$BUNDLE"
-          ACTUAL_SHA=$(sha256sum "$BUNDLE" | awk '{print $1}')
-          EXPECTED_SHA=$(node -p "require('./server.json').packages[0].fileSha256")
-          echo "Actual SHA-256:   $ACTUAL_SHA"
-          echo "Expected SHA-256: $EXPECTED_SHA"
-          if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-            echo "ERROR: Built MCPB SHA-256 does not match server.json!" >&2
+          ASSET="harnesskit-${VERSION}.mcpb"
+          node scripts/build-mcpb.mjs "/tmp/${ASSET}"
+          ACTUAL_SHA=$(sha256sum "/tmp/${ASSET}" | awk '{print $1}')
+          EXPECTED_SHA=$(node -p "JSON.parse(require('fs').readFileSync('server.json','utf8')).packages[0].fileSha256")
+          echo "Actual SHA:   ${ACTUAL_SHA}"
+          echo "Expected SHA: ${EXPECTED_SHA}"
+          if [ "${ACTUAL_SHA}" != "${EXPECTED_SHA}" ]; then
+            echo "ERROR: MCPB SHA-256 mismatch!"
             exit 1
           fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "bundle=$BUNDLE" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "asset=${ASSET}" >> "$GITHUB_OUTPUT"
 
-      - name: Ensure GitHub Release v${{ steps.mcpb.outputs.version }} exists with MCPB asset attached
+      - name: Ensure GitHub Release v${{ steps.build_mcpb.outputs.version }} has MCPB asset attached
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v${{ steps.mcpb.outputs.version }}"
-          BUNDLE="${{ steps.mcpb.outputs.bundle }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$BUNDLE" --clobber
+          TAG="v${{ steps.build_mcpb.outputs.version }}"
+          ASSET="/tmp/${{ steps.build_mcpb.outputs.asset }}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSET}" --clobber
           else
-            gh release create "$TAG" "$BUNDLE" \
+            gh release create "${TAG}" "${ASSET}" \
               --target main \
-              --title "HarnessKit ${TAG} — Progressive Cold-Start (L4→L6→L7), Enforced Sub-Harnesses & Zero-NPM MCPB Bundle" \
-              --generate-notes
+              --title "HarnessKit ${TAG} — Progressive Cold-Start (L4->L6->L7), Enforced Sub-Agents & Zero-NPM MCPB Bundle" \
+              --notes "Automated release of HarnessKit ${TAG} with deterministic zero-dependency MCP Bundle (\`${{ steps.build_mcpb.outputs.asset }}\`)."
           fi
-          ASSET_URL=$(node -p "require('./server.json').packages[0].identifier")
-          echo "Verifying public release asset URL: $ASSET_URL"
-          curl -fsSI "$ASSET_URL" | head -n 5
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${{ steps.build_mcpb.outputs.asset }}"
+          curl -fsSI "${URL}" | head -n 5
 
       - name: Install mcp-publisher CLI
         run: |
