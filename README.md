@@ -3,7 +3,7 @@
 **Audit, quickstart, and enforce Anthropic-style Harness Engineering, Exit-Code-2 Verification Loops, DAG Graphs, and Isolated Multi-Department Sub-Harnesses — in 60 seconds.**
 
 - **Zero runtime dependencies** (pure Node.js 22 ESM, 100% local, zero data egress)
-- **Works 3 ways:** Standalone CLI (`harnesskit`), Local Stdio **MCP Server** (`harnesskit mcp` — 10 tools + `.mcpb` release bundle), and Official **Claude Code Plugin** (`plugin/`)
+- **Works 3 ways:** Standalone CLI (`harnesskit`), Local Stdio **MCP Server** (`harnesskit mcp` — 11 tools + `.mcpb` release bundle), and Official **Claude Code Plugin** (`plugin/`)
 - Published by **Hypnotic Assembly LLC**
 
 ---
@@ -27,7 +27,7 @@ Scaffolds **ONLY** the clean Day-1 safety net:
 - `.claude/settings.json` — deterministic `permissions.deny` (`.env*`, `*.pem`, `*.key`, `rm -rf`, `git push --force`) + exit-code-2 `Stop` hook
 - `.harness/verify-loop.mjs` — auto-wired to your detected test/lint/typecheck commands with `MAX_ITERATIONS=8` and `MAX_SAME_ERROR=3` oscillation circuit-breaker
 - `.harness/progress.md` — concise session handoff ledger
-- `.harness/operator.local.json.example` + `.gitignore` entry for `.harness/operator.local.json` (strict Tier-1 separation: zero personal preferences committed to git)
+- `.harness/operator.local.json.example` + `.gitignore` entries for `.harness/operator.local.json`, `.harness/.loop-state.json`, and `.harness/hud-snapshot.json` (strict Tier-1 separation: zero personal preferences or private snapshots committed to git)
 
 ### Day 7 — Team Graph & Independent Reviewer (Level 6)
 ```bash
@@ -47,6 +47,20 @@ Adds `.harness/failure-log.jsonl`, isolated 5-department sub-harnesses (`enginee
 /plugin install harnesskit@harnesskit
 ```
 Run `/quickstart` for a zero-jargon Day-1 Level 4 assessment directly inside Claude Code.
+
+---
+
+## Visual HUD — Pin to Taskbar & View Your Private Repo (3 Dead-Simple Ways)
+
+Inspect your real repository's sub-harnesses, isolation walls, 3-tier memory status, and failure-to-gate loop inside the **Zero-Egress HarnessKit HUD PWA** ([Launch HarnessKit HUD](https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/)):
+
+1. **Option 1 (Easiest — Local Laptop):** Open HarnessKit HUD in Chrome or Edge → click **Install App** (pins to your Windows Taskbar or macOS Dock) → click **Pick Local Folder** (zero cloud, live 3-second refresh directly from `.harness/`).
+2. **Option 2 (Remote VM / Zero Tokens):** Run `harnesskit snapshot` in your repo to generate a self-contained, gitignored `.harness/hud-snapshot.json`, then drag that file onto the HUD's **Import Snapshot (.json)** button:
+   ```bash
+   node harnesskit/bin/harnesskit.mjs snapshot /path/to/your-repo
+   # Writes gitignored .harness/hud-snapshot.json (NEVER reads .harness/operator.local.json contents)
+   ```
+3. **Option 3 (GitHub Live Sync):** Enter `owner/repo` inside the HUD (public repos need no token; private repos use a browser-local read-only GitHub PAT stored strictly in `localStorage` that never leaves your browser).
 
 ---
 
@@ -81,17 +95,18 @@ node harnesskit/bin/harnesskit.mjs subharness log /path/to/your-repo \
 
 ---
 
-## Included Local MCP Tools (`harnesskit mcp` — 10 Tools)
+## Included Local MCP Tools (`harnesskit mcp` — 11 Tools)
 1. `harness_audit_repo` — Scores any repo (0–100, Level 0–7), detects rule traps, `L2_NO_PERSONAL_LEAK`, `L7_NATIVE_AGENTS_PRESENT`, and `L7_RUNTIME_DELEGATION_EVIDENCE`.
-2. `harness_quickstart_repo` — Scaffolds the clean Day-1 L4 Starter Pack with a plain-English 60-second before/after summary.
+2. `harness_quickstart_repo` — Scaffolds the clean Day-1 L4 Starter Pack with a plain-English 60-second before/after summary and 3-way Visual HUD guide.
 3. `harness_upgrade_tier` — Promotes a repo progressively (`starter` → `team` → `org`) without clobbering existing customized files.
 4. `harness_scaffold_repo` — Dry-run or scaffold HarnessKit files (supports optional `tier` or full Level 7 core).
 5. `harness_validate_graph` — Validates `.harness/graph.json`, detects cycles, computes parallel waves, and returns a Mermaid diagram.
 6. `harness_check_convergence` — Evaluates loop convergence vs. stalled/oscillating error signatures.
 7. `harness_log_failure` — Logs Level 7 failure-layer attribution and reports recurring bottlenecks.
-8. `harness_scaffold_subharnesses` — Scaffolds isolated department sub-harnesses (`engineering`, `product`, `marketing`, `finance`, `compliance`), native `.claude/agents/<dept>.md`, and `.harness/coordinator-contract.md`.
+8. `harness_scaffold_subharnesses` — Scaffolds isolated department sub-harnesses (`engineering`, `product`, `marketing`, `finance`, `compliance`, plus `ceo` via `--preset c-suite`), native `.claude/agents/<dept>.md`, and `.harness/coordinator-contract.md`.
 9. `harness_validate_subharnesses` — Verifies cross-department isolation, native `.claude/agents/<dept>.md` presence, runtime delegation evidence in `memory.jsonl`, and `< 2 KB` ICM ceilings.
 10. `harness_log_outcome` — Appends structured task outcomes (with optional `agentId` & `delegatedBy`) to department memory and returns rolling pass rates + recent lessons.
+11. `harness_export_snapshot` — Exports a self-contained, gitignored `.harness/hud-snapshot.json` matching HarnessKit HUD PWA's `Import Snapshot (.json)` loader without ever reading private `.harness/operator.local.json` contents.
 
 ---
 

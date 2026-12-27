@@ -1,8 +1,9 @@
 /**
- * HarnessKit v1.2 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
+ * HarnessKit v1.2.3 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
  *
- * Exposes 10 deterministic Agent Harness, Progressive Cold-Start, Verification Loop,
- * DAG Graph, and Enforced Multi-Department Sub-Harness tools over standard MCP stdio.
+ * Exposes 11 deterministic Agent Harness, Progressive Cold-Start, Verification Loop,
+ * DAG Graph, Enforced Multi-Department Sub-Harness, and Visual HUD Snapshot tools
+ * over standard MCP stdio.
  */
 
 import readline from 'node:readline';
@@ -25,10 +26,11 @@ import {
   scaffoldSubharnesses,
   validateSubharnesses,
 } from './subharness.mjs';
+import { exportHudSnapshot } from './snapshot.mjs';
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '1.2.2',
+  version: '1.2.3',
 };
 
 export const TOOLS = [
@@ -245,6 +247,32 @@ export const TOOLS = [
       },
     },
   },
+  {
+    name: 'harness_export_snapshot',
+    description:
+      'Exports a self-contained .harness/hud-snapshot.json matching HarnessKit HUD PWA Import Snapshot schema (subharnesses, CONTEXT.md sizes, memory.jsonl, failure-log.jsonl, graph.json, progress.md summary, .claude/agents/*.md). Checks .harness/operator.local.json presence/gitignore ONLY without ever reading private contents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoDir: {
+          type: 'string',
+          description: 'Target repository root (defaults to current working directory).',
+        },
+        outputPath: {
+          type: 'string',
+          description: 'Optional output JSON path (defaults to .harness/hud-snapshot.json inside repoDir).',
+        },
+        repoName: {
+          type: 'string',
+          description: 'Optional display label for the repository inside HarnessKit HUD.',
+        },
+        writeFile: {
+          type: 'boolean',
+          description: 'Whether to write the snapshot JSON file to disk (defaults to true).',
+        },
+      },
+    },
+  },
 ];
 
 export function handleToolCall(name, args = {}) {
@@ -334,6 +362,14 @@ export function handleToolCall(name, args = {}) {
         nextRule: args.nextRule || '',
         agentId: args.agentId || '',
         delegatedBy: args.delegatedBy || '',
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
+    }
+    case 'harness_export_snapshot': {
+      const res = exportHudSnapshot(args.repoDir || cwd, {
+        outputPath: args.outputPath || null,
+        repoName: args.repoName || null,
+        writeFile: args.writeFile !== undefined ? Boolean(args.writeFile) : true,
       });
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }

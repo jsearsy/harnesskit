@@ -1,9 +1,9 @@
 {
   "name": "harnesskit",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "mcpName": "io.github.jsearsy/harnesskit",
   "type": "module",
-  "description": "Progressive Cold-Start (L4->L6->L7), Audit, Scaffold & Enforced Multi-Department Sub-Harnesses with Native .claude/agents & Memory Write-Back (CLI + 10-Tool Local MCP Server + Claude Plugin).",
+  "description": "Progressive Cold-Start (L4->L6->L7), Audit, Scaffold, Enforced Multi-Department Sub-Harnesses & Visual HUD Snapshots (CLI + 11-Tool Local MCP Server + Claude Plugin).",
   "bin": {
     "harnesskit": "./bin/harnesskit.mjs"
   },

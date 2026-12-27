@@ -108,7 +108,7 @@ const manifest = {
   name: 'harnesskit',
   display_name: 'HarnessKit — Repo Agent Harnesses, Loops & Graphs',
   version: VERSION,
-  description: 'Level 0-7 Agent Harness, Loop, DAG Graph & Enforced Sub-Harness MCP server (10 tools).',
+  description: 'Level 0-7 Agent Harness, Loop, DAG Graph, Sub-Harness & HUD Snapshot MCP server (11 tools).',
   author: {
     name: 'Hypnotic Assembly LLC',
     url: 'https://github.com/jsearsy',

@@ -28,6 +28,13 @@ import {
   scaffoldSubharnesses,
   validateSubharnesses,
 } from '../src/subharness.mjs';
+import {
+  DEFAULT_SNAPSHOT_REL_PATH,
+  SNAPSHOT_SCHEMA_VERSION,
+  exportHudSnapshot,
+  formatSnapshotSummary,
+  isHudSnapshotIgnored,
+} from '../src/snapshot.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -57,7 +64,9 @@ test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo up
     assert.match(mdBefore, /TokenGuard IDE/);
 
     const scaffoldRes = scaffoldRepo(dir);
-    assert.equal(scaffoldRes.written.length, 7);
+    assert.equal(scaffoldRes.written.length, 8);
+    assert.ok(scaffoldRes.written.includes('.gitignore'));
+    assert.equal(isHudSnapshotIgnored(dir), true);
 
     const after = auditRepo(dir);
     assert.equal(after.maturityLevel, 7);
@@ -103,10 +112,11 @@ test('v1.2 quickstart scaffolds ONLY Day-1 L4 Starter Pack with zero clutter and
     assert.equal(fs.existsSync(path.join(dir, '.harness/failure-log.jsonl')), false);
     assert.equal(fs.existsSync(path.join(dir, '.harness/subharnesses')), false);
 
-    // .gitignore updated non-destructively with .harness/operator.local.json
+    // .gitignore updated non-destructively with .harness/operator.local.json and .harness/hud-snapshot.json
     const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
     assert.match(gi, /node_modules\//);
     assert.match(gi, /\.harness\/operator\.local\.json/);
+    assert.match(gi, /\.harness\/hud-snapshot\.json/);
 
     // Example personal config is strictly Tier-1 universal (no hardcoded founder names)
     const exampleCfg = JSON.parse(fs.readFileSync(path.join(dir, '.harness/operator.local.json.example'), 'utf8'));
@@ -114,10 +124,19 @@ test('v1.2 quickstart scaffolds ONLY Day-1 L4 Starter Pack with zero clutter and
     assert.equal(exampleCfg.confirmBeforeDestructive, true);
     assert.doesNotMatch(JSON.stringify(exampleCfg), /hypnotic|jason|jsearsy/i);
 
-    // Plain-English 60-second summary
+    // Plain-English 60-second summary + dead-simple 3-way Visual HUD quickstart
     const summary = formatQuickstartSummary(res);
     assert.match(summary, /Level 1 .* -> Level 4/);
     assert.match(summary, /harnesskit upgrade --tier team/);
+    assert.match(summary, /Option 1 \(Easiest — Local Laptop\)/);
+    assert.match(summary, /Pick Local Folder/);
+    assert.match(summary, /Option 2 \(Remote VM \/ No Tokens\)/);
+    assert.match(summary, /harnesskit snapshot/);
+    assert.match(summary, /\.harness\/hud-snapshot\.json/);
+    assert.match(summary, /Import Snapshot/);
+    assert.match(summary, /Option 3 \(GitHub Live Sync\)/);
+    assert.match(summary, /owner\/repo/);
+    assert.match(summary, /browser-local read-only GitHub PAT/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -276,12 +295,12 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   const skill = fs.readFileSync(path.join(ROOT, 'skills/harness-loop-graph-architect/SKILL.md'), 'utf8');
 
   assert.equal(plugin.name, 'harnesskit');
-  assert.equal(plugin.version, '1.2.2');
+  assert.equal(plugin.version, '1.2.3');
   assert.equal(market.plugins[0].name, 'harnesskit');
-  assert.equal(market.plugins[0].version, '1.2.2');
+  assert.equal(market.plugins[0].version, '1.2.3');
   assert.equal(dirPlugin.name, 'repo-harness-architect');
   assert.equal(dirPlugin.displayName, 'Repo Harness & Loop-Graph Architect');
-  assert.equal(dirPlugin.version, '1.2.2');
+  assert.equal(dirPlugin.version, '1.2.3');
   assert.deepEqual(Object.keys(dirPlugin).sort(), [
     'author',
     'description',
@@ -299,7 +318,7 @@ test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict
   assert.match(skill, /^---\nname:\s*harness-loop-graph-architect\ndescription:/);
 });
 
-test('stdio MCP server v1.2.2 exposes 10 tools including harness_quickstart_repo and harness_upgrade_tier', async () => {
+test('stdio MCP server v1.2.3 exposes 11 tools including harness_quickstart_repo, harness_upgrade_tier, and harness_export_snapshot', async () => {
   const dir = makeTempRepo();
   try {
     const child = spawn('node', [path.join(ROOT, 'bin/harnesskit.mjs'), 'mcp'], {
@@ -332,6 +351,12 @@ test('stdio MCP server v1.2.2 exposes 10 tools including harness_quickstart_repo
         method: 'tools/call',
         params: { name: 'harness_upgrade_tier', arguments: { repoDir: dir, tier: 'team' } },
       },
+      {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'harness_export_snapshot', arguments: { repoDir: dir, repoName: 'acme/private-demo' } },
+      },
     ];
     for (const r of reqs) {
       child.stdin.write(JSON.stringify(r) + '\n');
@@ -343,13 +368,14 @@ test('stdio MCP server v1.2.2 exposes 10 tools including harness_quickstart_repo
       child.on('error', reject);
     });
 
-    assert.equal(responses.length, 4);
+    assert.equal(responses.length, 5);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[0].result.serverInfo.version, '1.2.2');
-    assert.equal(responses[1].result.tools.length, 10);
+    assert.equal(responses[0].result.serverInfo.version, '1.2.3');
+    assert.equal(responses[1].result.tools.length, 11);
     const toolNames = responses[1].result.tools.map((t) => t.name);
     assert.ok(toolNames.includes('harness_quickstart_repo'));
     assert.ok(toolNames.includes('harness_upgrade_tier'));
+    assert.ok(toolNames.includes('harness_export_snapshot'));
 
     const qsPayload = JSON.parse(responses[2].result.content[0].text);
     assert.equal(qsPayload.tier, 'starter');
@@ -358,6 +384,13 @@ test('stdio MCP server v1.2.2 exposes 10 tools including harness_quickstart_repo
     const upPayload = JSON.parse(responses[3].result.content[0].text);
     assert.equal(upPayload.tier, 'team');
     assert.equal(upPayload.after.maturityLevel, 6);
+
+    const snapPayload = JSON.parse(responses[4].result.content[0].text);
+    assert.equal(snapPayload.written, true);
+    assert.equal(snapPayload.snapshotGitignored, true);
+    assert.equal(snapPayload.snapshot.repoName, 'acme/private-demo');
+    assert.equal(snapPayload.snapshot.maturityLevel, 6);
+    assert.ok(fs.existsSync(path.join(dir, DEFAULT_SNAPSHOT_REL_PATH)));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -633,4 +666,104 @@ test('v1.2.2 HANDOFF_WRITE_REQUEST fixes read-only persistence deadlock for comp
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v1.2.3 harnesskit snapshot matches HUD PWA schema, gitignores hud-snapshot.json, and NEVER reads private operator.local.json', () => {
+  const dir = makeTempRepo();
+  const bin = path.join(ROOT, 'bin/harnesskit.mjs');
+  const PRIVATE_SENTINEL = 'ULTRA_SECRET_OPERATOR_NOTE_9981_DO_NOT_LEAK';
+  try {
+    upgradeRepo(dir, { tier: 'org' });
+    logFailureAttribution(dir, {
+      layer: 'harness',
+      symptom: 'Unignored snapshot risk',
+      fixArtifact: '.gitignore',
+    });
+    recordDepartmentOutcome(dir, {
+      department: 'engineering',
+      task: 'SHIP-123: Build HUD snapshot exporter',
+      outcome: 'pass',
+      metricDelta: '100% schema match',
+      lesson: 'Keep Tier-3 operator.local.json unreadable by snapshot tools.',
+      agentId: 'engineering',
+      delegatedBy: 'coordinator',
+    });
+
+    // Place private Tier-3 operator.local.json containing secret sentinel
+    fs.writeFileSync(
+      path.join(dir, '.harness/operator.local.json'),
+      JSON.stringify({
+        schemaVersion: '1.0.0',
+        interactionStyle: 'interactive',
+        privateNote: PRIVATE_SENTINEL,
+      })
+    );
+
+    // 1. Direct API export
+    const res = exportHudSnapshot(dir);
+    const outFile = path.join(dir, DEFAULT_SNAPSHOT_REL_PATH);
+    assert.equal(res.written, true);
+    assert.equal(res.outputPath, outFile);
+    assert.equal(res.snapshotGitignored, true);
+    assert.ok(fs.existsSync(outFile));
+
+    const rawFile = fs.readFileSync(outFile, 'utf8');
+    // Strict Tier-3 privacy check: sentinel MUST NEVER appear in snapshot output!
+    assert.equal(rawFile.includes(PRIVATE_SENTINEL), false);
+    assert.equal(JSON.stringify(res).includes(PRIVATE_SENTINEL), false);
+
+    // Verify exact HUD PWA Import Snapshot schema fields
+    const snap = JSON.parse(rawFile);
+    assert.equal(snap.schemaVersion, SNAPSHOT_SCHEMA_VERSION);
+    assert.equal(snap.sourceMode, 'snapshot');
+    assert.equal(snap.maturityLevel, 7);
+    assert.equal(snap.maturityScore, 100);
+    assert.equal(snap.hasStopHook, true);
+    assert.ok(snap.denyRuleCount >= 9);
+    assert.ok(snap.nativeAgents.includes('engineering'));
+    assert.ok(snap.nativeAgents.includes('product'));
+    assert.equal(snap.tier3Presence.operatorLocalPresent, true);
+    assert.equal(snap.tier3Presence.operatorLocalGitignored, true);
+    assert.equal(snap.progress.present, true);
+    assert.ok(snap.progress.bytes > 0);
+    assert.ok(snap.graph && Array.isArray(snap.graph.nodes) && snap.graph.nodes.length >= 6);
+    assert.equal(snap.subharnesses.length, 5);
+    const eng = snap.subharnesses.find((s) => s.department === 'engineering');
+    assert.ok(eng);
+    assert.equal(eng.readOnlyOnCode, false);
+    assert.equal(eng.hasNativeAgent, true);
+    assert.ok(eng.contextBytes > 0 && eng.contextBytes <= ICM_MAX_CONTEXT_BYTES);
+    assert.ok(eng.memory.some((m) => m.task === 'SHIP-123: Build HUD snapshot exporter'));
+    assert.equal(snap.failures.length, 1);
+    assert.equal(snap.failures[0].layer, 'harness');
+    assert.ok(Array.isArray(snap.traces) && snap.traces.length >= 1);
+    assert.equal(snap.traces[0].title, 'SHIP-123: Build HUD snapshot exporter');
+
+    // 2. CLI default summary & --stdout mode
+    const cliSummary = execFileSync('node', [bin, 'snapshot', dir], { encoding: 'utf8' });
+    assert.match(cliSummary, /HarnessKit HUD Snapshot Exported/);
+    assert.match(cliSummary, /\.harness\/hud-snapshot\.json/);
+    assert.match(cliSummary, /Import Snapshot/);
+    assert.equal(cliSummary.includes(PRIVATE_SENTINEL), false);
+
+    const cliStdout = execFileSync('node', [bin, 'snapshot', dir, '--stdout', '--name', 'custom/private-repo'], {
+      encoding: 'utf8',
+    });
+    const parsedStdout = JSON.parse(cliStdout);
+    assert.equal(parsedStdout.repoName, 'custom/private-repo');
+    assert.equal(cliStdout.includes(PRIVATE_SENTINEL), false);
+
+    // 3. Claude Directory plugin/commands/quickstart.md includes 3-way Visual HUD guide with ZERO live-update violations
+    const pluginQuickstart = fs.readFileSync(path.join(ROOT, 'plugin/commands/quickstart.md'), 'utf8');
+    assert.match(pluginQuickstart, /Pick Local Folder/);
+    assert.match(pluginQuickstart, /Import Snapshot/);
+    assert.match(pluginQuickstart, /owner\/repo/);
+    assert.doesNotMatch(pluginQuickstart, /https?:\/\//i);
+    assert.doesNotMatch(pluginQuickstart, /\.(?:io|com|dev|org|net)\b/i);
+    assert.doesNotMatch(pluginQuickstart, /\b(?:npm|npx|curl|install(?:s|ing|ed)?)\b/i);
+    assert.doesNotMatch(pluginQuickstart, /\$[A-Za-z_0-9]/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

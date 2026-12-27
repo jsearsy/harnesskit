@@ -423,7 +423,11 @@ export function quickstartRepo(repoDir, { dryRun = false, force = false } = {}) 
   const before = auditRepo(absDir);
   const stack = before.stack;
   const { written, skipped } = writeFileSpecs(absDir, buildStarterFileSpecs(absDir, stack), { dryRun, force });
-  const gi = ensureGitignoreEntries(absDir, ['.harness/operator.local.json', '.harness/.loop-state.json'], { dryRun });
+  const gi = ensureGitignoreEntries(
+    absDir,
+    ['.harness/operator.local.json', '.harness/.loop-state.json', '.harness/hud-snapshot.json'],
+    { dryRun }
+  );
   if (gi.updated) {
     written.push(gi.rel);
   } else {
@@ -475,7 +479,16 @@ export function formatQuickstartSummary(res) {
     lines.push(`3. Preview: Would write ${res.written.length} starter file(s): ${res.written.join(', ')}.`);
   }
 
-  lines.push(``, `Next step: ${res.nextStep}`);
+  lines.push(
+    ``,
+    `Next step: ${res.nextStep}`,
+    ``,
+    `Visual HUD — View Your Private Repo in 30 Seconds (Zero-Egress Taskbar PWA):`,
+    `  Open: https://jsearsy.github.io/hypnotic-assembly-docs/harness-hud/`,
+    `  - Option 1 (Easiest — Local Laptop): Open HarnessKit HUD in Chrome/Edge -> click "Install App" (pins to taskbar) -> click "Pick Local Folder" (zero cloud, live 3s refresh).`,
+    `  - Option 2 (Remote VM / No Tokens): Run \`harnesskit snapshot\` -> drag \`.harness/hud-snapshot.json\` into the HUD's "Import Snapshot" button (gitignored by default).`,
+    `  - Option 3 (GitHub Live Sync): Enter \`owner/repo\` in the HUD (public = no token; private = browser-local read-only GitHub PAT, never leaves your browser).`
+  );
   return lines.join('\n') + '\n';
 }
 
@@ -504,7 +517,11 @@ export function upgradeRepo(repoDir, { tier = 'team', departments, preset, dryRu
   written.push(...starterRes.written);
   skipped.push(...starterRes.skipped);
 
-  const gi = ensureGitignoreEntries(absDir, ['.harness/operator.local.json', '.harness/.loop-state.json'], { dryRun });
+  const gi = ensureGitignoreEntries(
+    absDir,
+    ['.harness/operator.local.json', '.harness/.loop-state.json', '.harness/hud-snapshot.json'],
+    { dryRun }
+  );
   if (gi.updated) written.push(gi.rel);
   else skipped.push(gi.rel);
 
@@ -631,6 +648,13 @@ export function scaffoldRepo(repoDir, { tier = null, dryRun = false, force = fal
   ];
 
   const { written, skipped } = writeFileSpecs(absDir, filesToWrite, { dryRun, force });
+  const gi = ensureGitignoreEntries(
+    absDir,
+    ['.harness/operator.local.json', '.harness/.loop-state.json', '.harness/hud-snapshot.json'],
+    { dryRun }
+  );
+  if (gi.updated) written.push(gi.rel);
+  else skipped.push(gi.rel);
 
   return {
     repoDir: absDir,

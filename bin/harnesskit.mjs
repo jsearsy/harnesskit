@@ -21,6 +21,7 @@ import {
   validateSubharnesses,
 } from '../src/subharness.mjs';
 import { startStdioMcpServer } from '../src/mcp-server.mjs';
+import { exportHudSnapshot, formatSnapshotSummary } from '../src/snapshot.mjs';
 
 const args = process.argv.slice(2);
 const cmd = args[0] || 'help';
@@ -39,7 +40,7 @@ function hasFlag(name) {
 }
 
 function printHelp() {
-  console.log(`HarnessKit v1.2.2 — Repo Agent Harness, Loop, DAG Graph & Sub-Harness Toolkit
+  console.log(`HarnessKit v1.2.3 — Repo Agent Harness, Loop, DAG Graph & Sub-Harness Toolkit
 Published by Hypnotic Assembly LLC
 
 Usage:
@@ -50,6 +51,8 @@ Usage:
   harnesskit audit [dir] [--summary] [--json]   Score repo maturity (Level 0-7), detect rule traps & delegation gaps
   harnesskit init [dir] [--tier <starter|team|org>] [--dry-run] [--force] [--json]
                                                 Scaffold HarnessKit files (use --tier starter for 60s Day-1 quickstart)
+  harnesskit snapshot [dir] [--out <path>] [--name <repoName>] [--stdout] [--json]
+                                                Export a zero-egress .harness/hud-snapshot.json for HarnessKit HUD PWA (never reads operator.local.json)
   harnesskit graph [path] [--json]              Validate .harness/graph.json, show parallel waves & Mermaid diagram
   harnesskit subharness init [dir] [--preset default|c-suite] [--departments=...] [--dry-run] [--force]
                                                 Scaffold isolated department sub-harnesses + native .claude/agents/<dept>.md + humanGate + coordinator contract
@@ -58,7 +61,7 @@ Usage:
                                                 Write a task outcome back to department memory for continuous learning
   harnesskit log-failure --layer <l> --symptom <s> [--root-cause <r>] [--fix <f>] [--dir <d>]
                                                 Record a Level 7 failure attribution entry (prompt|context|harness|loop|graph)
-  harnesskit mcp                                Start the local zero-dependency stdio MCP server (10 tools)
+  harnesskit mcp                                Start the local zero-dependency stdio MCP server (11 tools)
 `);
 }
 
@@ -123,6 +126,22 @@ try {
       console.log(formatQuickstartSummary(res));
     } else {
       console.log(JSON.stringify(res, null, 2));
+    }
+  } else if (cmd === 'snapshot') {
+    const dir = args[1] && !args[1].startsWith('-') ? args[1] : flagValue('--dir') || process.cwd();
+    const stdoutOnly = hasFlag('--stdout');
+    const res = exportHudSnapshot(dir, {
+      outputPath: flagValue('--out') || null,
+      repoName: flagValue('--name') || null,
+      writeFile: !stdoutOnly,
+    });
+    if (stdoutOnly) {
+      console.log(JSON.stringify(res.snapshot, null, 2));
+    } else if (hasFlag('--json')) {
+      const { snapshot: _omit, ...meta } = res;
+      console.log(JSON.stringify(meta, null, 2));
+    } else {
+      process.stdout.write(formatSnapshotSummary(res));
     }
   } else if (cmd === 'graph') {
     const graphPath = args[1] && !args[1].startsWith('-') ? args[1] : '.harness/graph.json';
