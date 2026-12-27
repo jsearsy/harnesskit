@@ -16,10 +16,17 @@ Both commands run offline, execute no repo code, and modify `0` bytes.
 
 ## The Problem
 
-- **Markdown instructions are advisory.** Putting "never read `.env`" or "run tests before pushing" in `CLAUDE.md` does not enforce it.
-- **Retry loops either spin forever or lie to CI.** Timing/PID jitter hides repeating test failures, and Stop hooks that exit `0` when giving up cause CI runners to report green on broken code.
-- **Config writers clobber existing setups.** Merging hooks into `.claude/settings.json` with JSONC comments or custom rules should never drop existing entries.
-- **Parallel agent plans skip review gates.** Multi-agent task lists need an acyclic graph where terminal tasks cannot bypass an independent reviewer and gate.
+- **Coding agents ignore safety rules when you aren't watching.** Even when your instructions say "don't touch `.env`" or "run tests before pushing," an agent can still leak secrets, run destructive commands, or ship broken code.
+- **Stuck agent loops burn time and tokens — or let failing code slip through.** Agents repeat the same failing fix in circles, while naive stop hooks exit `0` when giving up and make CI report green on broken builds.
+- **Parallel agent work skips review.** Once multiple agents split a task, it is easy to hit circular dependencies or merge work that never passed an independent review gate.
+- **Safety tooling is usually invasive and heavy.** Teams skip agent guardrails when installing them requires npm dependencies, phones home with repo data, or overwrites existing `.claude/settings.json` rules.
+
+## What HarnessKit Does
+
+- **Turns soft instructions into hard guardrails:** Merges `.env*` and destructive-command deny rules directly into `.claude/settings.json` using a JSONC-safe merger with automatic backups, preserving existing rules and comments.
+- **Stops runaway retries without lying to CI:** Generates `.harness/verify-loop.mjs` with normalized output hashing (stripping durations, timestamps, and `/tmp` paths so identical failures reliably trip the breaker), strict non-zero CI exit codes by default, and a separate `--claude-stop-adapter` mode with per-task state isolation.
+- **Enforces dependency order and review gates:** Validates `.harness/graph.json` for cycles, prints parallel execution waves + Mermaid diagrams, and (`--strict-gates`) exits `1` if any deliverable bypasses an independent evaluator and approval gate.
+- **Stays offline, zero-dependency, and read-only by default:** Pure Node.js 22+ ESM with `0` network calls; `audit` separates *configured* guardrails from *verified* evidence, and `mcp` exposes only read-only tools unless `--allow-writes` is explicitly passed.
 
 ## Adopt Only What You Need
 
