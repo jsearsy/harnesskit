@@ -1,13 +1,19 @@
 /**
- * HarnessKit v1.1 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
+ * HarnessKit v1.2 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
  *
- * Exposes 8 deterministic Agent Harness, Verification Loop, DAG Graph, and
- * Multi-Department Sub-Harness tools over standard MCP stdio.
+ * Exposes 10 deterministic Agent Harness, Progressive Cold-Start, Verification Loop,
+ * DAG Graph, and Enforced Multi-Department Sub-Harness tools over standard MCP stdio.
  */
 
 import readline from 'node:readline';
-import { auditRepo, formatAuditMarkdown } from './audit.mjs';
-import { scaffoldRepo } from './scaffold.mjs';
+import { auditRepo, formatAuditMarkdown, formatAuditSummary } from './audit.mjs';
+import {
+  VALID_TIERS,
+  formatQuickstartSummary,
+  quickstartRepo,
+  scaffoldRepo,
+  upgradeRepo,
+} from './scaffold.mjs';
 import { validateGraphFile } from './graph.mjs';
 import { FAILURE_LAYERS, logFailureAttribution, recordLoopIteration } from './convergence.mjs';
 import {
@@ -20,14 +26,14 @@ import {
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '1.1.0',
+  version: '1.2.0',
 };
 
 export const TOOLS = [
   {
     name: 'harness_audit_repo',
     description:
-      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Detects non-deterministic hard rules trapped in CLAUDE.md/AGENTS.md, polyglot monorepo scripts, missing deny walls, Stop hooks, circuit-breakers, DAG graphs, and failure ledgers.',
+      'Audits a repository against Levels 0-7 of Anthropic Harness, Loop & Graph Engineering. Detects non-deterministic hard rules trapped in CLAUDE.md/AGENTS.md, un-gitignored .harness/operator.local.json leaks, missing deny walls, Stop hooks, circuit-breakers, DAG graphs, native .claude/agents/<dept>.md definitions, and runtime delegation evidence.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -37,8 +43,68 @@ export const TOOLS = [
         },
         format: {
           type: 'string',
-          enum: ['markdown', 'json'],
+          enum: ['markdown', 'summary', 'json'],
           description: 'Output format (defaults to markdown).',
+        },
+      },
+    },
+  },
+  {
+    name: 'harness_quickstart_repo',
+    description:
+      'Scaffolds a zero-jargon Day-1 Level 4 Starter Pack ONLY (.claude/settings.json deny walls + exit-code-2 Stop hook, .harness/verify-loop.mjs, .harness/progress.md, .harness/operator.local.json.example, and .gitignore entry) with a plain-English before/after maturity summary.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoDir: {
+          type: 'string',
+          description: 'Path to the repository to quickstart (defaults to current working directory).',
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'If true, preview starter files without modifying disk.',
+        },
+        force: {
+          type: 'boolean',
+          description: 'If true, overwrite existing starter files.',
+        },
+        format: {
+          type: 'string',
+          enum: ['summary', 'json'],
+          description: 'Output format: plain-English summary or structured JSON (defaults to json).',
+        },
+      },
+    },
+  },
+  {
+    name: 'harness_upgrade_tier',
+    description:
+      'Progressively promotes a repository across HarnessKit tiers without clobbering customized files: starter (L4 safety net) -> team (L6 DAG graph, handoff files, native builder & read-only reviewer .claude/agents/) -> org (L7 failure-log, 5 department sub-harnesses including product, native .claude/agents/<dept>.md, and coordinator contract).',
+    inputSchema: {
+      type: 'object',
+      required: ['tier'],
+      properties: {
+        repoDir: {
+          type: 'string',
+          description: 'Path to the repository to upgrade (defaults to current working directory).',
+        },
+        tier: {
+          type: 'string',
+          enum: VALID_TIERS,
+          description: 'Target tier: starter (L4), team (L6), or org (L7).',
+        },
+        departments: {
+          type: 'array',
+          items: { type: 'string' },
+          description: `Optional department list for org tier (default: ${DEFAULT_DEPARTMENTS.join(', ')}).`,
+        },
+        dryRun: {
+          type: 'boolean',
+          description: 'If true, preview files without modifying disk.',
+        },
+        force: {
+          type: 'boolean',
+          description: 'If true, overwrite existing customized files.',
         },
       },
     },
@@ -46,13 +112,18 @@ export const TOOLS = [
   {
     name: 'harness_scaffold_repo',
     description:
-      'Scaffolds production Level 7 HarnessKit files into a repository: .claude/settings.json deny walls + exit-code-2 Stop hook, .harness/verify-loop.mjs oscillation circuit-breaker, .harness/graph.json DAG, features.json, progress.md, init.sh, and failure-log.jsonl.',
+      'Scaffolds HarnessKit files into a repository. Optionally accepts tier (starter|team|org) for progressive rollout, or defaults to full Level 7 core scaffolding (.claude/settings.json, verify-loop.mjs, graph.json, features.json, progress.md, init.sh, failure-log.jsonl).',
     inputSchema: {
       type: 'object',
       properties: {
         repoDir: {
           type: 'string',
           description: 'Path to the repository to scaffold (defaults to current working directory).',
+        },
+        tier: {
+          type: 'string',
+          enum: VALID_TIERS,
+          description: 'Optional progressive tier: starter (L4), team (L6), or org (L7).',
         },
         dryRun: {
           type: 'boolean',
@@ -116,7 +187,7 @@ export const TOOLS = [
   {
     name: 'harness_scaffold_subharnesses',
     description:
-      'Scaffolds isolated multi-department sub-harnesses (engineering, marketing, finance, compliance) under .harness/subharnesses/<dept>/ with scoped permission contracts, <2 KB ICM CONTEXT.md routers, approval gates, and persistent memory.jsonl write-back logs.',
+      'Scaffolds isolated multi-department sub-harnesses (engineering, product, marketing, finance, compliance) under .harness/subharnesses/<dept>/ with scoped permission contracts, <2 KB ICM CONTEXT.md routers, native .claude/agents/<dept>.md definitions, <1 KB .harness/coordinator-contract.md, approval gates, and memory.jsonl logs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -134,7 +205,7 @@ export const TOOLS = [
   {
     name: 'harness_validate_subharnesses',
     description:
-      'Audits .harness/subharnesses/ for permission isolation (ensuring non-engineering departments cannot write to src/ or migrations/ and every department blocks .env*), <2 KB ICM context ceilings, and valid memory.jsonl feedback logs.',
+      'Audits .harness/subharnesses/ for permission isolation, native .claude/agents/<dept>.md presence (L7_NATIVE_AGENTS_PRESENT), runtime delegation evidence in memory.jsonl beyond init (L7_RUNTIME_DELEGATION_EVIDENCE), and <2 KB ICM context ceilings.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -145,18 +216,20 @@ export const TOOLS = [
   {
     name: 'harness_log_outcome',
     description:
-      'Writes a structured department task outcome back to .harness/subharnesses/<dept>/memory.jsonl and returns rolling pass rate and recent lessons for continuous company-OS learning.',
+      'Writes a structured department task outcome (with optional agentId & delegatedBy metadata) back to .harness/subharnesses/<dept>/memory.jsonl and returns rolling pass rate and recent lessons for continuous company-OS learning.',
     inputSchema: {
       type: 'object',
       required: ['department', 'task', 'outcome'],
       properties: {
         repoDir: { type: 'string', description: 'Target repository root (defaults to cwd).' },
-        department: { type: 'string', description: 'Department name (e.g. engineering, marketing, finance, compliance).' },
+        department: { type: 'string', description: 'Department name (e.g. engineering, product, marketing, finance, compliance).' },
         task: { type: 'string', description: 'Short task title or ticket key.' },
         outcome: { type: 'string', enum: VALID_OUTCOMES, description: 'Task result: pass, fail, or blocked.' },
         metricDelta: { type: 'string', description: 'Optional quantitative impact (e.g. "+15 trials" or "10/10 tests pass").' },
         lesson: { type: 'string', description: 'Key takeaway written back to department memory.' },
         nextRule: { type: 'string', description: 'Optional rule or guardrail to enforce on future runs.' },
+        agentId: { type: 'string', description: 'Optional sub-agent identifier that executed the task.' },
+        delegatedBy: { type: 'string', description: 'Optional coordinator or caller that delegated the task.' },
       },
     },
   },
@@ -167,11 +240,35 @@ export function handleToolCall(name, args = {}) {
   switch (name) {
     case 'harness_audit_repo': {
       const report = auditRepo(args.repoDir || cwd);
-      const text = args.format === 'json' ? JSON.stringify(report, null, 2) : formatAuditMarkdown(report);
+      const text =
+        args.format === 'json'
+          ? JSON.stringify(report, null, 2)
+          : args.format === 'summary'
+            ? formatAuditSummary(report)
+            : formatAuditMarkdown(report);
       return { content: [{ type: 'text', text }] };
+    }
+    case 'harness_quickstart_repo': {
+      const res = quickstartRepo(args.repoDir || cwd, {
+        dryRun: Boolean(args.dryRun),
+        force: Boolean(args.force),
+      });
+      const text =
+        args.format === 'summary' ? formatQuickstartSummary(res) : JSON.stringify(res, null, 2);
+      return { content: [{ type: 'text', text }] };
+    }
+    case 'harness_upgrade_tier': {
+      const res = upgradeRepo(args.repoDir || cwd, {
+        tier: args.tier,
+        departments: args.departments,
+        dryRun: Boolean(args.dryRun),
+        force: Boolean(args.force),
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }
     case 'harness_scaffold_repo': {
       const res = scaffoldRepo(args.repoDir || cwd, {
+        tier: args.tier || null,
         dryRun: Boolean(args.dryRun),
         force: Boolean(args.force),
       });
@@ -221,6 +318,8 @@ export function handleToolCall(name, args = {}) {
         metricDelta: args.metricDelta || '',
         lesson: args.lesson || '',
         nextRule: args.nextRule || '',
+        agentId: args.agentId || '',
+        delegatedBy: args.delegatedBy || '',
       });
       return { content: [{ type: 'text', text: JSON.stringify(res, null, 2) }] };
     }

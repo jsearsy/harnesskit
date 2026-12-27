@@ -1,8 +1,10 @@
 /**
- * HarnessKit v1.1 — Multi-Department Sub-Harness & Persistent Memory Write-Back Engine.
+ * HarnessKit v1.2 — Multi-Department Sub-Harness, Native Sub-Agent Generator
+ * & Persistent Memory Write-Back Engine.
  *
- * Implements scoped company sub-harnesses (engineering, marketing, finance, compliance)
- * with isolated permissions, <2 KB ICM department context routers, human approval gates,
+ * Implements scoped company sub-harnesses (engineering, product, marketing, finance, compliance)
+ * with isolated permissions, <2 KB ICM department context routers, native Claude Code
+ * .claude/agents/<dept>.md definitions, <1 KB coordinator routing contract, human approval gates,
  * and append-only outcome-to-memory feedback loops (.harness/subharnesses/<dept>/memory.jsonl).
  */
 
@@ -10,9 +12,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { detectRepoStack } from './audit.mjs';
 
-export const DEFAULT_DEPARTMENTS = ['engineering', 'marketing', 'finance', 'compliance'];
+export const DEFAULT_DEPARTMENTS = ['engineering', 'product', 'marketing', 'finance', 'compliance'];
 export const VALID_OUTCOMES = ['pass', 'fail', 'blocked'];
 export const ICM_MAX_CONTEXT_BYTES = 2048;
+export const COORDINATOR_MAX_BYTES = 1024;
 
 const DEPARTMENT_TEMPLATES = {
   engineering: {
@@ -26,8 +29,28 @@ const DEPARTMENT_TEMPLATES = {
     deniedPaths: ['.env*', '**/secrets/**', 'budget_ledger.json', '**/billing/**'],
     deniedCommands: ['git push --force*', 'rm -rf *', 'curl * | sh'],
     readOnlyOnCode: false,
+    tools: ['Read', 'Edit', 'Write', 'MultiEdit', 'Bash', 'Grep', 'Glob'],
+    disallowedTools: ['NotebookEdit'],
     approvalGates: ['production-deploy', 'schema-migration', 'external-spend'],
-    handoffTargets: ['compliance', 'marketing'],
+    handoffTargets: ['product', 'compliance', 'marketing'],
+    routeTrigger: 'Code, tests, build pipelines, bug fixes, and refactors',
+  },
+  product: {
+    displayName: 'Product & Specification Sub-Harness',
+    role: 'Author PRDs, prioritize roadmaps, and define acceptance criteria without modifying production code.',
+    goals: [
+      'Maintain crisp, verifiable PRDs and acceptance criteria for every shipping increment.',
+      'Record product discovery and user-feedback outcomes back to memory after every release.',
+    ],
+    allowedPaths: ['docs/PRDs/**', '.harness/subharnesses/product/**'],
+    deniedPaths: ['src/**', 'products/*/src/**', 'migrations/**', '.env*', 'budget_ledger.json', '.claude/**'],
+    deniedCommands: ['git push --force*', 'rm -rf *', 'npm publish*', 'forge deploy*'],
+    readOnlyOnCode: true,
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob'],
+    disallowedTools: ['Bash', 'NotebookEdit'],
+    approvalGates: ['pricing-change', 'major-scope-pivot', 'public-roadmap-release'],
+    handoffTargets: ['engineering', 'marketing', 'compliance'],
+    routeTrigger: 'PRDs, user research, roadmap prioritization, and acceptance specs',
   },
   marketing: {
     displayName: 'Marketing & GTM Sub-Harness',
@@ -40,8 +63,11 @@ const DEPARTMENT_TEMPLATES = {
     deniedPaths: ['src/**', 'products/*/src/**', 'migrations/**', '.env*', 'budget_ledger.json', '.claude/**'],
     deniedCommands: ['git push --force*', 'rm -rf *', 'npm publish*', 'forge deploy*'],
     readOnlyOnCode: true,
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob'],
+    disallowedTools: ['Bash', 'NotebookEdit'],
     approvalGates: ['paid-ad-spend', 'public-launch-post', 'external-outreach-send'],
-    handoffTargets: ['finance', 'engineering'],
+    handoffTargets: ['product', 'finance', 'engineering'],
+    routeTrigger: 'Launch copy, marketplace listings, SEO, and GTM campaigns',
   },
   finance: {
     displayName: 'Finance & Capital Allocation Sub-Harness',
@@ -54,8 +80,11 @@ const DEPARTMENT_TEMPLATES = {
     deniedPaths: ['src/**', 'products/*/src/**', 'migrations/**', '.env*', '**/*token*', '**/*key*'],
     deniedCommands: ['stripe *', 'gcloud billing*', 'rm -rf *', 'git push --force*'],
     readOnlyOnCode: true,
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob'],
+    disallowedTools: ['Bash', 'NotebookEdit'],
     approvalGates: ['any-dollar-spend', 'pricing-change', 'vendor-contract-kyb'],
     handoffTargets: ['engineering', 'marketing'],
+    routeTrigger: 'Spend ledgers, unit economics, pricing models, and telemetry reconciliation',
   },
   compliance: {
     displayName: 'Compliance & Independent Evaluator Sub-Harness',
@@ -68,8 +97,11 @@ const DEPARTMENT_TEMPLATES = {
     deniedPaths: ['src/**', 'products/*/src/**', 'migrations/**', '.env*', 'budget_ledger.json'],
     deniedCommands: ['rm -rf *', 'git push --force*', 'forge deploy*', 'npm publish*'],
     readOnlyOnCode: true,
+    tools: ['Read', 'Grep', 'Glob'],
+    disallowedTools: ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'],
     approvalGates: ['policy-release', 'marketplace-submission', 'security-advisory'],
-    handoffTargets: ['engineering', 'finance'],
+    handoffTargets: ['engineering', 'product', 'finance'],
+    routeTrigger: 'Security audits, privacy/license checks, and independent pre-release sign-off',
   },
 };
 
@@ -81,7 +113,7 @@ function normalizeDeptName(name) {
     .replace(/^-+|-+$/g, '');
 }
 
-function buildDepartmentConfig(dept, stack) {
+export function buildDepartmentConfig(dept, stack) {
   const tpl = DEPARTMENT_TEMPLATES[dept] || {
     displayName: `${dept.charAt(0).toUpperCase() + dept.slice(1)} Sub-Harness`,
     role: `Scoped autonomous sub-harness for the ${dept} department.`,
@@ -90,12 +122,15 @@ function buildDepartmentConfig(dept, stack) {
     deniedPaths: ['src/**', 'migrations/**', '.env*', 'budget_ledger.json'],
     deniedCommands: ['rm -rf *', 'git push --force*'],
     readOnlyOnCode: true,
+    tools: ['Read', 'Edit', 'Write', 'Grep', 'Glob'],
+    disallowedTools: ['Bash', 'NotebookEdit'],
     approvalGates: ['external-spend', 'public-release'],
     handoffTargets: ['engineering', 'compliance'],
+    routeTrigger: `Tasks scoped to the ${dept} department`,
   };
 
   return {
-    schemaVersion: '1.1.0',
+    schemaVersion: '1.2.0',
     department: dept,
     displayName: tpl.displayName,
     role: tpl.role,
@@ -105,12 +140,16 @@ function buildDepartmentConfig(dept, stack) {
       deniedPaths: tpl.deniedPaths,
       deniedCommands: tpl.deniedCommands,
       readOnlyOnCode: Boolean(tpl.readOnlyOnCode),
+      tools: tpl.tools,
+      disallowedTools: tpl.disallowedTools,
     },
     approvalGates: tpl.approvalGates,
     verificationCommand: dept === 'engineering' ? stack.testCommand || 'npm test' : null,
     handoffTargets: tpl.handoffTargets,
     icmMaxBytes: ICM_MAX_CONTEXT_BYTES,
     memoryFile: `.harness/subharnesses/${dept}/memory.jsonl`,
+    nativeAgentFile: `.claude/agents/${dept}.md`,
+    routeTrigger: tpl.routeTrigger,
   };
 }
 
@@ -131,6 +170,63 @@ ${cfg.verificationCommand ? `- **Verification Command:** \`${cfg.verificationCom
 ## Continuous Memory Feedback Loop
 - Before starting a task, read the last 10 entries in \`${cfg.memoryFile}\` to avoid repeating prior mistakes.
 - After completing or failing a task, record the outcome via \`harnesskit subharness log --department ${cfg.department}\` (or MCP tool \`harness_log_outcome\`).
+`;
+}
+
+export function buildNativeAgentMd(cfg) {
+  const tools = Array.isArray(cfg.permissions?.tools) && cfg.permissions.tools.length
+    ? cfg.permissions.tools
+    : cfg.permissions?.readOnlyOnCode
+      ? ['Read', 'Grep', 'Glob']
+      : ['Read', 'Edit', 'Write', 'MultiEdit', 'Bash', 'Grep', 'Glob'];
+
+  const disallowedTools = Array.isArray(cfg.permissions?.disallowedTools) && cfg.permissions.disallowedTools.length
+    ? cfg.permissions.disallowedTools
+    : cfg.permissions?.readOnlyOnCode
+      ? ['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash']
+      : ['NotebookEdit'];
+
+  return `---
+name: ${cfg.department}
+description: ${cfg.role}
+tools: ${tools.join(', ')}
+disallowedTools: ${disallowedTools.join(', ')}
+model: inherit
+---
+
+# ${cfg.displayName}
+
+You are the isolated **${cfg.department}** sub-agent. Before starting work:
+1. Read \`.harness/subharnesses/${cfg.department}/CONTEXT.md\` and \`.harness/subharnesses/${cfg.department}/config.json\`.
+2. Read the last 10 lines of \`${cfg.memoryFile}\` to avoid repeating past mistakes.
+
+## Strict Boundaries
+- **Allowed Paths:** ${cfg.permissions.allowedPaths.map((p) => `\`${p}\``).join(', ')}
+- **Denied Paths:** ${cfg.permissions.deniedPaths.map((p) => `\`${p}\``).join(', ')}
+- **Read-Only on Prod Code:** \`${cfg.permissions.readOnlyOnCode}\`
+- **Human Approval Gates:** ${cfg.approvalGates.map((g) => `\`${g}\``).join(', ')}
+${cfg.verificationCommand ? `- **Verification Command:** Run \`${cfg.verificationCommand}\` before reporting completion.\n` : ''}
+## Mandatory Write-Back
+When finished, append a structured outcome entry to \`${cfg.memoryFile}\` via \`harnesskit subharness log --department ${cfg.department} --task "<task>" --outcome <pass|fail|blocked> --agent-id ${cfg.department}\` and return a concise verified summary to the coordinator.
+`;
+}
+
+export function buildCoordinatorContractMd(departmentsMeta) {
+  const rows = departmentsMeta
+    .map((d) => `| \`${d.department}\` | ${d.routeTrigger} | \`${d.agentPath}\` |`)
+    .join('\n');
+
+  return `# Coordinator Routing Contract
+
+> < 1 KB router: delegate specialist work to native sub-agents instead of running inline.
+
+| Dept | Trigger | Agent |
+| :--- | :--- | :--- |
+${rows}
+
+## Rules
+1. Route specialist work to \`.claude/agents/<dept>.md\` instead of editing specialist paths inline.
+2. Require every delegated task to log a real outcome (\`task !== "subharness-init"\`) in \`.harness/subharnesses/<dept>/memory.jsonl\`.
 `;
 }
 
@@ -169,7 +265,9 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
   for (const dept of departments) {
     const cfg = buildDepartmentConfig(dept, stack);
     const contextMd = buildDepartmentContextMd(cfg);
+    const agentMd = buildNativeAgentMd(cfg);
     const base = `.harness/subharnesses/${dept}`;
+    const agentPath = `.claude/agents/${dept}.md`;
 
     writeFile(`${base}/config.json`, JSON.stringify(cfg, null, 2) + '\n');
     writeFile(`${base}/CONTEXT.md`, contextMd);
@@ -185,6 +283,7 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
         nextRule: 'Log every meaningful task outcome here to compound department context.',
       }) + '\n'
     );
+    writeFile(agentPath, agentMd);
 
     indexEntries.push({
       department: dept,
@@ -192,18 +291,23 @@ export function scaffoldSubharnesses(repoDir, options = {}) {
       configPath: `${base}/config.json`,
       contextPath: `${base}/CONTEXT.md`,
       memoryPath: `${base}/memory.jsonl`,
+      agentPath,
       readOnlyOnCode: cfg.permissions.readOnlyOnCode,
       handoffTargets: cfg.handoffTargets,
+      routeTrigger: cfg.routeTrigger,
     });
   }
+
+  writeFile('.harness/coordinator-contract.md', buildCoordinatorContractMd(indexEntries));
 
   writeFile(
     '.harness/subharnesses/index.json',
     JSON.stringify(
       {
-        schemaVersion: '1.1.0',
-        generatedBy: 'harnesskit@1.1.0',
-        departments: indexEntries,
+        schemaVersion: '1.2.0',
+        generatedBy: 'harnesskit@1.2.0',
+        coordinatorContractPath: '.harness/coordinator-contract.md',
+        departments: indexEntries.map(({ routeTrigger: _rt, ...rest }) => rest),
       },
       null,
       2
@@ -223,7 +327,7 @@ export function recordDepartmentOutcome(repoDir, entry) {
   const root = path.resolve(repoDir || process.cwd());
   const dept = normalizeDeptName(entry?.department);
   if (!dept) {
-    throw new Error('department is required (e.g. engineering, marketing, finance, compliance).');
+    throw new Error('department is required (e.g. engineering, product, marketing, finance, compliance).');
   }
   const outcome = String(entry?.outcome || '').trim().toLowerCase();
   if (!VALID_OUTCOMES.includes(outcome)) {
@@ -248,6 +352,11 @@ export function recordDepartmentOutcome(repoDir, entry) {
     nextRule: String(entry?.nextRule || '').trim(),
   };
 
+  const agentId = String(entry?.agentId || '').trim();
+  const delegatedBy = String(entry?.delegatedBy || '').trim();
+  if (agentId) record.agentId = agentId;
+  if (delegatedBy) record.delegatedBy = delegatedBy;
+
   fs.appendFileSync(memPath, JSON.stringify(record) + '\n', 'utf8');
 
   const lines = fs
@@ -264,6 +373,7 @@ export function recordDepartmentOutcome(repoDir, entry) {
     memoryPath: `.harness/subharnesses/${dept}/memory.jsonl`,
     department: dept,
     totalOutcomes: records.length,
+    executedTasks: records.filter((r) => r.task !== 'subharness-init').length,
     passRatePct: passRate,
     recentLessons: records
       .slice(-5)
@@ -286,6 +396,10 @@ export function validateSubharnesses(repoDir) {
       score: 0,
       departmentCount: 0,
       departments: [],
+      checks: {
+        L7_NATIVE_AGENTS_PRESENT: { passed: false, missingAgents: [] },
+        L7_RUNTIME_DELEGATION_EVIDENCE: { passed: false, paperOnlyDepartments: [], totalExecutedTasks: 0 },
+      },
       errors: ['Missing .harness/subharnesses/ directory. Run `harnesskit subharness init` to scaffold.'],
       warnings: [],
     };
@@ -301,20 +415,35 @@ export function validateSubharnesses(repoDir) {
     errors.push('No department sub-harness folders found inside .harness/subharnesses/.');
   }
 
+  const missingAgents = [];
+  const paperOnlyDepartments = [];
+  let totalExecutedTasks = 0;
+
   for (const dept of dirs) {
     const deptPath = path.join(baseDir, dept);
     const cfgPath = path.join(deptPath, 'config.json');
     const ctxPath = path.join(deptPath, 'CONTEXT.md');
     const memPath = path.join(deptPath, 'memory.jsonl');
+    const agentPath = path.join(root, '.claude', 'agents', `${dept}.md`);
 
     const deptReport = {
       department: dept,
       valid: true,
       contextBytes: 0,
       memoryEntries: 0,
+      executedTasks: 0,
+      hasNativeAgent: fs.existsSync(agentPath),
+      hasRuntimeDelegationEvidence: false,
       readOnlyOnCode: null,
       issues: [],
     };
+
+    if (!deptReport.hasNativeAgent) {
+      deptReport.valid = false;
+      deptReport.issues.push(`Missing native Claude Code sub-agent at .claude/agents/${dept}.md`);
+      errors.push(`${dept}: missing native Claude Code sub-agent (.claude/agents/${dept}.md)`);
+      missingAgents.push(dept);
+    }
 
     if (!fs.existsSync(cfgPath)) {
       deptReport.valid = false;
@@ -363,6 +492,7 @@ export function validateSubharnesses(repoDir) {
       deptReport.valid = false;
       deptReport.issues.push('Missing memory.jsonl feedback log');
       errors.push(`${dept}: missing memory.jsonl`);
+      paperOnlyDepartments.push(dept);
     } else {
       const lines = fs
         .readFileSync(memPath, 'utf8')
@@ -370,17 +500,27 @@ export function validateSubharnesses(repoDir) {
         .map((l) => l.trim())
         .filter(Boolean);
       deptReport.memoryEntries = lines.length;
+      let realTasks = 0;
       for (let i = 0; i < lines.length; i++) {
         try {
           const parsed = JSON.parse(lines[i]);
           if (!parsed.task || !VALID_OUTCOMES.includes(parsed.outcome)) {
             warnings.push(`${dept}: memory.jsonl line ${i + 1} missing required task/outcome fields`);
+          } else if (parsed.task !== 'subharness-init') {
+            realTasks++;
           }
         } catch {
           deptReport.valid = false;
           deptReport.issues.push(`Malformed JSONL at memory.jsonl line ${i + 1}`);
           errors.push(`${dept}: malformed JSONL at memory.jsonl line ${i + 1}`);
         }
+      }
+      deptReport.executedTasks = realTasks;
+      deptReport.hasRuntimeDelegationEvidence = realTasks > 0;
+      totalExecutedTasks += realTasks;
+      if (realTasks === 0) {
+        paperOnlyDepartments.push(dept);
+        warnings.push(`${dept}: Paper-only sub-harness (0 executed tasks since init)`);
       }
     }
 
@@ -398,6 +538,17 @@ export function validateSubharnesses(repoDir) {
     score,
     departmentCount: dirs.length,
     departments,
+    checks: {
+      L7_NATIVE_AGENTS_PRESENT: {
+        passed: missingAgents.length === 0 && dirs.length > 0,
+        missingAgents,
+      },
+      L7_RUNTIME_DELEGATION_EVIDENCE: {
+        passed: paperOnlyDepartments.length === 0 && dirs.length > 0,
+        paperOnlyDepartments,
+        totalExecutedTasks,
+      },
+    },
     errors,
     warnings,
   };

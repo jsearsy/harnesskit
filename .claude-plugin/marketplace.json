@@ -9,8 +9,8 @@
       "name": "harnesskit",
       "source": "./",
       "displayName": "HarnessKit — Repo Agent Harnesses, Loops & Task Graphs",
-      "version": "1.0.0",
-      "description": "Zero-dependency CLI, local MCP server & Claude Code plugin to audit (Levels 0-7), scaffold deterministic Stop-hook verification loops with oscillation circuit-breakers, and validate DAG execution graphs.",
+      "version": "1.2.0",
+      "description": "Zero-dependency CLI, 10-tool local MCP server & Claude Code plugin for progressive L4->L6->L7 Agent Harnesses, Stop-hook verification loops with oscillation circuit-breakers, DAG graphs, and enforced multi-department sub-harnesses.",
       "author": {
         "name": "Hypnotic Assembly LLC",
         "url": "https://github.com/jsearsy"

@@ -1,21 +1,39 @@
 /**
- * HarnessKit — Stack-Aware Repo Harness, Loop & Graph Scaffolder.
+ * HarnessKit v1.2 — Stack-Aware Progressive Repo Harness, Loop & Graph Scaffolder.
  *
- * Upgrades any repo from Level 0 to Level 7 in one command by generating:
- *   1. .claude/settings.json — deterministic deny walls + exit-code-2 Stop hook
- *   2. .harness/verify-loop.mjs — verification loop + oscillation circuit-breaker
- *   3. .harness/graph.json — 6-node DAG with parallel branches, fresh evaluator & human gate
- *   4. .harness/features.json, .harness/progress.md, .harness/init.sh — multi-window handoff
- *   5. .harness/failure-log.jsonl — Level 7 failure-layer attribution ledger
+ * Supports progressive disclosure:
+ *   - Day 1 (L4 Starter — `quickstart` / `init --tier starter`):
+ *       .claude/settings.json, .harness/verify-loop.mjs, .harness/progress.md,
+ *       .harness/operator.local.json.example, .gitignore entry for .harness/operator.local.json
+ *   - Day 7 (L6 Team — `upgrade --tier team`):
+ *       Adds .harness/features.json, .harness/init.sh, .harness/graph.json,
+ *       .claude/agents/builder.md, and read-only .claude/agents/reviewer.md
+ *   - Day 30 (L7 Org — `upgrade --tier org`):
+ *       Adds .harness/failure-log.jsonl, multi-department sub-harnesses (engineering, product,
+ *       marketing, finance, compliance), native .claude/agents/<dept>.md, and
+ *       .harness/coordinator-contract.md
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectRepoStack } from './audit.mjs';
+import { auditRepo, detectRepoStack } from './audit.mjs';
+import { DEFAULT_DEPARTMENTS, scaffoldSubharnesses } from './subharness.mjs';
+
+export const VALID_TIERS = ['starter', 'team', 'org'];
+
+const OPERATOR_LOCAL_EXAMPLE = {
+  schemaVersion: '1.0.0',
+  interactionStyle: 'interactive',
+  confirmBeforeDestructive: true,
+  preferredQuestionFormat: 'multiple-choice',
+  defaultNotificationChannel: 'terminal',
+};
 
 function buildVerifyLoopScript(stack) {
   const cmds = [stack.typecheckCommand, stack.lintCommand, stack.testCommand].filter(Boolean);
-  const cmdListJson = JSON.stringify(cmds.length ? cmds : ['echo "Configure your test command in .harness/verify-loop.mjs"']);
+  const cmdListJson = JSON.stringify(
+    cmds.length ? cmds : ['echo "Configure your test command in .harness/verify-loop.mjs"']
+  );
 
   return `#!/usr/bin/env node
 /**
@@ -233,22 +251,330 @@ function buildInitScript(stack) {
   return lines.join('\n') + '\n';
 }
 
-export function scaffoldRepo(repoDir, { dryRun = false, force = false } = {}) {
+function buildTeamBuilderAgentMd(stack) {
+  const verifyCmd = stack.testCommand || stack.lintCommand || 'npm test';
+  return `---
+name: builder
+description: Implements scoped features and regression tests, passing the deterministic verification loop before handoff.
+tools: Read, Edit, Write, MultiEdit, Bash, Grep, Glob
+disallowedTools: NotebookEdit
+model: inherit
+---
+
+# Team Builder Sub-Agent
+
+You implement scoped deliverables cleanly on the active branch.
+
+## Protocol
+1. Read \`.harness/features.json\` and \`.harness/progress.md\` to confirm the exact active task.
+2. Implement the change and matching unit/regression tests without reading or printing \`.env*\` secrets.
+3. Run \`${verifyCmd}\` (or \`node .harness/verify-loop.mjs\`) and confirm zero regressions.
+4. Append a concise handoff entry to \`.harness/progress.md\` and pass the diff to the independent \`reviewer\` sub-agent.
+`;
+}
+
+function buildTeamReviewerAgentMd() {
+  return `---
+name: reviewer
+description: Independent read-only fresh-context reviewer auditing diffs for security, regressions, and spec adherence.
+tools: Read, Grep, Glob
+disallowedTools: Edit, Write, MultiEdit, NotebookEdit, Bash
+model: inherit
+---
+
+# Independent Fresh-Context Reviewer Sub-Agent
+
+You are a strictly **read-only** evaluator. Never edit files or run destructive shell commands.
+
+## Audit Checklist
+1. Verify every requirement in \`.harness/features.json\` has corresponding test coverage.
+2. Check for secret exposure, weakens of \`.claude/settings.json\` deny walls, or un-gitignored \`.harness/operator.local.json\`.
+3. Return a clear **APPROVE** or **REQUEST_CHANGES** verdict with concrete file/line findings for the \`builder\` sub-agent.
+`;
+}
+
+function loadExistingSettings(absDir) {
+  const existingSettingsPath = path.join(absDir, '.claude/settings.json');
+  if (!fs.existsSync(existingSettingsPath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(existingSettingsPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function ensureGitignoreEntries(absDir, entries, { dryRun = false } = {}) {
+  const gitignorePath = path.join(absDir, '.gitignore');
+  const existing = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, 'utf8') : '';
+  const existingLines = new Set(existing.split('\n').map((l) => l.trim()));
+  const missing = entries.filter((e) => !existingLines.has(e));
+
+  if (missing.length === 0) {
+    return { updated: false, rel: '.gitignore' };
+  }
+
+  if (!dryRun) {
+    const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
+    const block = `${prefix}# HarnessKit local personal & runtime state (gitignored)\n${missing.join('\n')}\n`;
+    fs.writeFileSync(gitignorePath, existing + block, 'utf8');
+  }
+  return { updated: true, rel: '.gitignore' };
+}
+
+function writeFileSpecs(absDir, fileSpecs, { dryRun = false, force = false } = {}) {
+  const written = [];
+  const skipped = [];
+
+  for (const f of fileSpecs) {
+    const dest = path.join(absDir, f.rel);
+    const exists = fs.existsSync(dest);
+    if (exists && !force && !f.mergeExisting) {
+      skipped.push(f.rel);
+      continue;
+    }
+    if (!dryRun) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, f.content, 'utf8');
+      if (f.executable) {
+        fs.chmodSync(dest, 0o755);
+      }
+    }
+    written.push(f.rel);
+  }
+
+  return { written, skipped };
+}
+
+function buildStarterFileSpecs(absDir, stack) {
+  const existingSettings = loadExistingSettings(absDir);
+  return [
+    {
+      rel: '.claude/settings.json',
+      content: buildSettingsJson(existingSettings),
+      mergeExisting: true,
+    },
+    {
+      rel: '.harness/verify-loop.mjs',
+      content: buildVerifyLoopScript(stack),
+      executable: true,
+    },
+    {
+      rel: '.harness/progress.md',
+      content:
+        `# Session Progress Ledger\n\n` +
+        `> Append one short note at the end of each coding session so the next window starts cleanly.\n\n` +
+        `## Session 0 — Starter Safety Net Enabled\n` +
+        `- Enabled secret/destructive command deny walls and self-healing verification loop.\n`,
+    },
+    {
+      rel: '.harness/operator.local.json.example',
+      content: JSON.stringify(OPERATOR_LOCAL_EXAMPLE, null, 2) + '\n',
+    },
+  ];
+}
+
+function buildTeamFileSpecs(stack) {
+  return [
+    {
+      rel: '.harness/features.json',
+      content:
+        JSON.stringify(
+          {
+            schemaVersion: '1.0.0',
+            features: [
+              {
+                id: 'feat-001',
+                title: 'Example: replace with your first verifiable deliverable',
+                passes: false,
+                verificationCommand: stack.testCommand || 'npm test',
+              },
+            ],
+          },
+          null,
+          2
+        ) + '\n',
+    },
+    {
+      rel: '.harness/init.sh',
+      content: buildInitScript(stack),
+      executable: true,
+    },
+    {
+      rel: '.harness/graph.json',
+      content: buildGraphJson(stack),
+    },
+    {
+      rel: '.claude/agents/builder.md',
+      content: buildTeamBuilderAgentMd(stack),
+    },
+    {
+      rel: '.claude/agents/reviewer.md',
+      content: buildTeamReviewerAgentMd(),
+    },
+  ];
+}
+
+export function quickstartRepo(repoDir, { dryRun = false, force = false } = {}) {
+  const absDir = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    throw new Error(`Directory not found: ${absDir}`);
+  }
+
+  const before = auditRepo(absDir);
+  const stack = before.stack;
+  const { written, skipped } = writeFileSpecs(absDir, buildStarterFileSpecs(absDir, stack), { dryRun, force });
+  const gi = ensureGitignoreEntries(absDir, ['.harness/operator.local.json', '.harness/.loop-state.json'], { dryRun });
+  if (gi.updated) {
+    written.push(gi.rel);
+  } else {
+    skipped.push(gi.rel);
+  }
+
+  const after = dryRun ? null : auditRepo(absDir);
+
+  return {
+    repoDir: absDir,
+    tier: 'starter',
+    dryRun,
+    stack,
+    written,
+    skipped,
+    before: {
+      maturityLevel: before.maturityLevel,
+      maturityLabel: before.maturityLabel,
+      score: before.score,
+      ruleTrapCount: before.ruleTraps.length,
+    },
+    after: after
+      ? {
+          maturityLevel: after.maturityLevel,
+          maturityLabel: after.maturityLabel,
+          score: after.score,
+          ruleTrapCount: after.ruleTraps.length,
+        }
+      : null,
+    nextStep: 'When your team is ready for parallel Builder/Reviewer workflows, run `harnesskit upgrade --tier team`.',
+  };
+}
+
+export function formatQuickstartSummary(res) {
+  const stackName = res.stack.languages.length ? res.stack.languages.join(', ') : 'generic';
+  const testDesc = res.stack.testCommand || res.stack.lintCommand || 'no test command detected yet';
+  const lines = [
+    `HarnessKit 60-Second Quickstart (${res.dryRun ? 'DRY RUN' : 'Starter Pack Ready'})`,
+    ``,
+    `1. Detected: ${stackName} project (${testDesc}). Found ${res.before.ruleTrapCount} unprotected rule(s) in instruction files.`,
+    `2. Protected: Blocked .env/secret reads & destructive git/shell commands, wired an automatic test loop that stops after 3 identical errors or 8 retries, added a session progress ledger, and gitignored optional personal preferences (.harness/operator.local.json).`,
+  ];
+
+  if (res.after) {
+    lines.push(
+      `3. Result: Level ${res.before.maturityLevel} (${res.before.score}/100) -> Level ${res.after.maturityLevel} (${res.after.score}/100) | Unprotected traps: ${res.before.ruleTrapCount} -> ${res.after.ruleTrapCount}.`
+    );
+  } else {
+    lines.push(`3. Preview: Would write ${res.written.length} starter file(s): ${res.written.join(', ')}.`);
+  }
+
+  lines.push(``, `Next step: ${res.nextStep}`);
+  return lines.join('\n') + '\n';
+}
+
+export function upgradeRepo(repoDir, { tier = 'team', departments, dryRun = false, force = false } = {}) {
+  const normalizedTier = String(tier || '').trim().toLowerCase();
+  if (!VALID_TIERS.includes(normalizedTier)) {
+    throw new Error(`Invalid tier "${tier}". Must be one of: ${VALID_TIERS.join(', ')}`);
+  }
+
+  if (normalizedTier === 'starter') {
+    return quickstartRepo(repoDir, { dryRun, force });
+  }
+
+  const absDir = path.resolve(repoDir || process.cwd());
+  if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
+    throw new Error(`Directory not found: ${absDir}`);
+  }
+
+  const before = auditRepo(absDir);
+  const stack = before.stack;
+  const written = [];
+  const skipped = [];
+
+  // Ensure Starter (L4) files exist without clobbering customized files
+  const starterRes = writeFileSpecs(absDir, buildStarterFileSpecs(absDir, stack), { dryRun, force });
+  written.push(...starterRes.written);
+  skipped.push(...starterRes.skipped);
+
+  const gi = ensureGitignoreEntries(absDir, ['.harness/operator.local.json', '.harness/.loop-state.json'], { dryRun });
+  if (gi.updated) written.push(gi.rel);
+  else skipped.push(gi.rel);
+
+  // Add Team (L6) files without clobbering existing customized files
+  const teamRes = writeFileSpecs(absDir, buildTeamFileSpecs(stack), { dryRun, force });
+  written.push(...teamRes.written);
+  skipped.push(...teamRes.skipped);
+
+  let nextStep =
+    'When your organization is ready for isolated department sub-agents and failure tracking, run `harnesskit upgrade --tier org`.';
+
+  if (normalizedTier === 'org') {
+    const orgBase = writeFileSpecs(
+      absDir,
+      [{ rel: '.harness/failure-log.jsonl', content: '' }],
+      { dryRun, force }
+    );
+    written.push(...orgBase.written);
+    skipped.push(...orgBase.skipped);
+
+    const subRes = scaffoldSubharnesses(absDir, {
+      departments: departments && departments.length > 0 ? departments : DEFAULT_DEPARTMENTS,
+      dryRun,
+      force,
+    });
+    written.push(...subRes.written);
+    skipped.push(...subRes.skipped);
+
+    nextStep =
+      'Repository is promoted to Level 7 Org tier. Delegate tasks to .claude/agents/<dept>.md and log real outcomes via `harnesskit subharness log`.';
+  }
+
+  const after = dryRun ? null : auditRepo(absDir);
+
+  return {
+    repoDir: absDir,
+    tier: normalizedTier,
+    dryRun,
+    stack,
+    written,
+    skipped,
+    before: {
+      maturityLevel: before.maturityLevel,
+      maturityLabel: before.maturityLabel,
+      score: before.score,
+    },
+    after: after
+      ? {
+          maturityLevel: after.maturityLevel,
+          maturityLabel: after.maturityLabel,
+          score: after.score,
+          warnings: after.warnings,
+        }
+      : null,
+    nextStep,
+  };
+}
+
+export function scaffoldRepo(repoDir, { tier = null, dryRun = false, force = false } = {}) {
+  if (tier) {
+    return upgradeRepo(repoDir, { tier, dryRun, force });
+  }
+
   const absDir = path.resolve(repoDir);
   if (!fs.existsSync(absDir) || !fs.statSync(absDir).isDirectory()) {
     throw new Error(`Directory not found: ${absDir}`);
   }
 
   const stack = detectRepoStack(absDir);
-  const existingSettingsPath = path.join(absDir, '.claude/settings.json');
-  let existingSettings = null;
-  if (fs.existsSync(existingSettingsPath)) {
-    try {
-      existingSettings = JSON.parse(fs.readFileSync(existingSettingsPath, 'utf8'));
-    } catch {
-      existingSettings = null;
-    }
-  }
+  const existingSettings = loadExistingSettings(absDir);
 
   const filesToWrite = [
     {
@@ -303,25 +629,7 @@ export function scaffoldRepo(repoDir, { dryRun = false, force = false } = {}) {
     },
   ];
 
-  const written = [];
-  const skipped = [];
-
-  for (const f of filesToWrite) {
-    const dest = path.join(absDir, f.rel);
-    const exists = fs.existsSync(dest);
-    if (exists && !force && !f.mergeExisting) {
-      skipped.push(f.rel);
-      continue;
-    }
-    if (!dryRun) {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, f.content, 'utf8');
-      if (f.executable) {
-        fs.chmodSync(dest, 0o755);
-      }
-    }
-    written.push(f.rel);
-  }
+  const { written, skipped } = writeFileSpecs(absDir, filesToWrite, { dryRun, force });
 
   return {
     repoDir: absDir,

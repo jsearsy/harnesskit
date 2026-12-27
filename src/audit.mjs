@@ -1,16 +1,18 @@
 /**
- * HarnessKit — Level 0-7 Repo Harness, Loop & Graph Maturity Auditor.
+ * HarnessKit v1.2 — Level 0-7 Repo Harness, Loop, Graph & Sub-Harness Maturity Auditor.
  *
  * Evaluates any repository against Anthropic's 2025-2026 Harness Engineering,
  * Loop Engineering, and Graph Engineering best practices:
  *   - Detects non-deterministic hard rules trapped in CLAUDE.md / AGENTS.md
  *   - Verifies deterministic PreToolUse / Stop hooks and deny walls
- *   - Checks long-running multi-session handoff files (features.json, progress.md, init.sh)
- *   - Checks convergence circuit-breakers, budget caps, DAG task graphs & Level 7 learning logs
+ *   - Enforces Tier-1 hygiene (L2_NO_PERSONAL_LEAK for .harness/operator.local.json)
+ *   - Checks session handoff files, convergence circuit-breakers, budget caps, DAG task graphs
+ *   - Checks Level 7 failure-layer attribution, native .claude/agents/<dept>.md, and runtime delegation evidence
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const HARD_RULE_PATTERNS = [
   {
@@ -61,6 +63,107 @@ function safeJson(filePath) {
   } catch {
     return null;
   }
+}
+
+export function isOperatorLocalIgnored(absDir) {
+  const gitignore = safeRead(path.join(absDir, '.gitignore'));
+  if (!gitignore) return false;
+  const lines = gitignore
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+
+  const acceptedPatterns = new Set([
+    '.harness/operator.local.json',
+    '/.harness/operator.local.json',
+    'operator.local.json',
+    '.harness/*.local.json',
+    '/.harness/*.local.json',
+    '*.local.json',
+    '.harness/',
+    '/.harness/',
+    '.harness',
+  ]);
+
+  let ignored = false;
+  for (const line of lines) {
+    if (line === '!.harness/operator.local.json' || line === '!/.harness/operator.local.json') {
+      ignored = false;
+    } else if (acceptedPatterns.has(line)) {
+      ignored = true;
+    }
+  }
+  return ignored;
+}
+
+function isFileTrackedInGit(absDir, relPath) {
+  if (!fs.existsSync(path.join(absDir, '.git'))) return false;
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', relPath], {
+      cwd: absDir,
+      stdio: 'pipe',
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function inspectSubharnessesForAudit(absDir) {
+  const baseDir = path.join(absDir, '.harness', 'subharnesses');
+  if (!fs.existsSync(baseDir)) {
+    return { present: false, departments: [], missingAgents: [], paperOnlyDepartments: [], totalExecutedTasks: 0 };
+  }
+
+  const dirs = fs
+    .readdirSync(baseDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort();
+
+  if (dirs.length === 0) {
+    return { present: false, departments: [], missingAgents: [], paperOnlyDepartments: [], totalExecutedTasks: 0 };
+  }
+
+  const missingAgents = [];
+  const paperOnlyDepartments = [];
+  let totalExecutedTasks = 0;
+
+  for (const dept of dirs) {
+    const agentPath = path.join(absDir, '.claude', 'agents', `${dept}.md`);
+    if (!fs.existsSync(agentPath)) {
+      missingAgents.push(dept);
+    }
+
+    const memPath = path.join(baseDir, dept, 'memory.jsonl');
+    const raw = safeRead(memPath);
+    let realTasks = 0;
+    if (raw) {
+      const lines = raw.split('\n').map((l) => l.trim()).filter(Boolean);
+      for (const line of lines) {
+        try {
+          const parsed = JSON.parse(line);
+          if (parsed?.task && parsed.task !== 'subharness-init') {
+            realTasks++;
+          }
+        } catch {
+          // Malformed lines handled in validateSubharnesses
+        }
+      }
+    }
+    totalExecutedTasks += realTasks;
+    if (realTasks === 0) {
+      paperOnlyDepartments.push(dept);
+    }
+  }
+
+  return {
+    present: true,
+    departments: dirs,
+    missingAgents,
+    paperOnlyDepartments,
+    totalExecutedTasks,
+  };
 }
 
 export function detectRepoStack(repoDir) {
@@ -209,6 +312,12 @@ export function auditRepo(repoDir) {
     fs.existsSync(path.join(absDir, '.harness/init.sh')) ||
     fs.existsSync(path.join(absDir, 'init.sh'));
 
+  const operatorLocalPath = path.join(absDir, '.harness/operator.local.json');
+  const hasOperatorLocal = fs.existsSync(operatorLocalPath);
+  const operatorLocalIgnored = isOperatorLocalIgnored(absDir);
+  const operatorLocalTracked = hasOperatorLocal && isFileTrackedInGit(absDir, '.harness/operator.local.json');
+  const hasPersonalLeak = hasOperatorLocal && (!operatorLocalIgnored || operatorLocalTracked);
+
   const graphJson = safeJson(path.join(absDir, '.harness/graph.json'));
   const hasGraph = Boolean(graphJson && Array.isArray(graphJson.nodes) && graphJson.nodes.length >= 2);
   const hasEvaluatorAndGates = Boolean(
@@ -218,6 +327,9 @@ export function auditRepo(repoDir) {
   );
 
   const hasFailureLog = fs.existsSync(path.join(absDir, '.harness/failure-log.jsonl'));
+  const subharnessAudit = inspectSubharnessesForAudit(absDir);
+
+  const warnings = [];
 
   const checks = [
     {
@@ -242,13 +354,26 @@ export function auditRepo(repoDir) {
     {
       level: 2,
       id: 'L2_SESSION_MEMORY',
-      name: 'Multi-window session handoff (features.json, progress.md, init.sh)',
-      passed: hasFeaturesFile && hasProgressFile && hasInitScript,
-      points: 15,
-      detail:
-        hasFeaturesFile && hasProgressFile && hasInitScript
-          ? 'Anthropic long-running handoff protocol files present'
-          : 'Missing one or more of .harness/features.json, .harness/progress.md, .harness/init.sh.',
+      name: 'Session progress & handoff ledger (.harness/progress.md)',
+      passed: hasProgressFile,
+      points: 10,
+      detail: hasProgressFile
+        ? hasFeaturesFile && hasInitScript
+          ? 'Full multi-session handoff protocol active (progress.md, features.json, init.sh)'
+          : 'Starter session progress ledger present (.harness/progress.md)'
+        : 'Missing .harness/progress.md session handoff ledger.',
+    },
+    {
+      level: 2,
+      id: 'L2_NO_PERSONAL_LEAK',
+      name: 'Tier-1 hygiene (no un-gitignored .harness/operator.local.json)',
+      passed: !hasPersonalLeak,
+      points: 5,
+      detail: !hasOperatorLocal
+        ? 'No personal .harness/operator.local.json file present'
+        : hasPersonalLeak
+          ? '.harness/operator.local.json exists and is NOT ignored in .gitignore (or is tracked in git) — add `.harness/operator.local.json` to .gitignore.'
+          : '.harness/operator.local.json is properly gitignored',
     },
     {
       level: 3,
@@ -303,6 +428,48 @@ export function auditRepo(repoDir) {
     },
   ];
 
+  if (hasPersonalLeak) {
+    warnings.push(
+      'L2_NO_PERSONAL_LEAK: .harness/operator.local.json is not ignored in .gitignore — keep personal preferences strictly gitignored.'
+    );
+  }
+
+  let subharnessPenalty = 0;
+  if (subharnessAudit.present) {
+    const nativeAgentsPassed = subharnessAudit.missingAgents.length === 0;
+    checks.push({
+      level: 7,
+      id: 'L7_NATIVE_AGENTS_PRESENT',
+      name: 'Native Claude Code sub-agents (.claude/agents/<dept>.md)',
+      passed: nativeAgentsPassed,
+      points: 0,
+      detail: nativeAgentsPassed
+        ? `All ${subharnessAudit.departments.length} department sub-harnesses have matching .claude/agents/<dept>.md definitions`
+        : `Missing .claude/agents/<dept>.md for: ${subharnessAudit.missingAgents.join(', ')}`,
+    });
+    if (!nativeAgentsPassed) {
+      subharnessPenalty += 10;
+    }
+
+    const delegationPassed = subharnessAudit.paperOnlyDepartments.length === 0;
+    checks.push({
+      level: 7,
+      id: 'L7_RUNTIME_DELEGATION_EVIDENCE',
+      name: 'Runtime sub-agent delegation evidence (memory.jsonl tasks beyond init)',
+      passed: delegationPassed,
+      severity: 'warning',
+      points: 0,
+      detail: delegationPassed
+        ? `${subharnessAudit.totalExecutedTasks} executed task(s) logged across ${subharnessAudit.departments.length} department(s)`
+        : `Paper-only sub-harness (0 executed tasks since init) for: ${subharnessAudit.paperOnlyDepartments.join(', ')}`,
+    });
+    if (!delegationPassed) {
+      warnings.push(
+        `L7_RUNTIME_DELEGATION_EVIDENCE: Paper-only sub-harness (0 executed tasks since init) for: ${subharnessAudit.paperOnlyDepartments.join(', ')}`
+      );
+    }
+  }
+
   // Penalty for hard rules trapped in non-deterministic CLAUDE.md when hooks/deny aren't backing them
   const unbackedTraps = ruleTraps.filter((t) => {
     if (t.id === 'env-read-rule') return !hasEnvDeny;
@@ -314,12 +481,12 @@ export function auditRepo(repoDir) {
 
   const rawScore = checks.reduce((sum, c) => sum + (c.passed ? c.points : 0), 0);
   const trapPenalty = Math.min(15, unbackedTraps.length * 5);
-  const score = Math.max(0, rawScore - trapPenalty);
+  const score = Math.max(0, rawScore - trapPenalty - subharnessPenalty);
 
-  // Determine highest contiguous maturity level (0-7)
+  // Determine highest contiguous maturity level (0-7), ignoring non-blocking warning checks
   let maturityLevel = 0;
   for (let lvl = 1; lvl <= 7; lvl++) {
-    const levelChecks = checks.filter((c) => c.level === lvl);
+    const levelChecks = checks.filter((c) => c.level === lvl && c.severity !== 'warning');
     if (levelChecks.every((c) => c.passed)) {
       maturityLevel = lvl;
     } else {
@@ -338,6 +505,21 @@ export function auditRepo(repoDir) {
     'Level 7 — Learning System (Failure-Attributed)',
   ];
 
+  let nextAction;
+  if (maturityLevel < 4) {
+    nextAction =
+      'Run `harnesskit quickstart` (or call MCP tool `harness_quickstart_repo`) to set up Level 4 safety walls and verification loop in 60 seconds.';
+  } else if (maturityLevel < 6) {
+    nextAction =
+      'Run `harnesskit upgrade --tier team` (or call MCP tool `harness_upgrade_tier`) to promote to Level 6 with Builder/Reviewer agents and DAG graph.';
+  } else if (maturityLevel < 7) {
+    nextAction =
+      'Run `harnesskit upgrade --tier org` (or call MCP tool `harness_upgrade_tier`) to promote to Level 7 with failure attribution and department sub-harnesses.';
+  } else {
+    nextAction =
+      'Repository is at Level 7. Use `harness_check_convergence`, `harness_log_failure`, and `harness_log_outcome` during runs — and pair with TokenGuard IDE for hard dollar-spend caps on overnight loops.';
+  }
+
   return {
     repoDir: absDir,
     stack,
@@ -345,13 +527,22 @@ export function auditRepo(repoDir) {
     maturityLevel,
     maturityLabel: levelNames[maturityLevel],
     checks,
+    warnings,
     instructionFiles,
     ruleTraps: unbackedTraps,
-    nextAction:
-      maturityLevel < 7
-        ? 'Run `harnesskit init` (or call MCP tool `harness_scaffold_repo`) to upgrade this repository to Level 7.'
-        : 'Repository is at Level 7. Use `harness_check_convergence` and `harness_log_failure` during runs — and pair with TokenGuard IDE for hard dollar-spend caps on overnight loops.',
+    nextAction,
   };
+}
+
+export function formatAuditSummary(report) {
+  const stackLabel = report.stack.languages.length ? report.stack.languages.join(', ') : 'generic';
+  const testInfo = report.stack.testCommand || report.stack.lintCommand || 'no test command detected';
+  const lines = [
+    `HarnessKit Audit Summary — ${report.maturityLabel} (${report.score}/100)`,
+    `Stack: ${stackLabel} (${testInfo}) | Unprotected rule traps: ${report.ruleTraps.length} | Warnings: ${report.warnings.length}`,
+    `Next: ${report.nextAction}`,
+  ];
+  return lines.join('\n') + '\n';
 }
 
 export function formatAuditMarkdown(report) {
@@ -369,9 +560,15 @@ export function formatAuditMarkdown(report) {
   ];
 
   for (const c of report.checks) {
-    lines.push(
-      `| L${c.level} | ${c.name} | ${c.passed ? 'PASS' : 'MISSING'} | ${c.detail} |`
-    );
+    const status = c.passed ? 'PASS' : c.severity === 'warning' ? 'WARN' : 'MISSING';
+    lines.push(`| L${c.level} | ${c.name} | ${status} | ${c.detail} |`);
+  }
+
+  if (report.warnings.length > 0) {
+    lines.push(``, `## Warnings`);
+    for (const w of report.warnings) {
+      lines.push(`- ${w}`);
+    }
   }
 
   if (report.ruleTraps.length > 0) {

@@ -1,8 +1,9 @@
 {
   "name": "harnesskit",
-  "version": "1.1.0",
+  "version": "1.2.0",
+  "mcpName": "io.github.jsearsy/harnesskit",
   "type": "module",
-  "description": "Audit, scaffold & enforce Anthropic-style Agent Harnesses, Exit-Code-2 Verification Loops, DAG Execution Graphs & Multi-Department Sub-Harnesses with Memory Write-Back (CLI + 8-Tool Local MCP Server + Claude Plugin).",
+  "description": "Progressive Cold-Start (L4->L6->L7), Audit, Scaffold & Enforced Multi-Department Sub-Harnesses with Native .claude/agents & Memory Write-Back (CLI + 10-Tool Local MCP Server + Claude Plugin).",
   "bin": {
     "harnesskit": "./bin/harnesskit.mjs"
   },

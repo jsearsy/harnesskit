@@ -6,10 +6,22 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { auditRepo, formatAuditMarkdown } from '../src/audit.mjs';
-import { scaffoldRepo } from '../src/scaffold.mjs';
+import { auditRepo, formatAuditMarkdown, formatAuditSummary } from '../src/audit.mjs';
+import {
+  formatQuickstartSummary,
+  quickstartRepo,
+  scaffoldRepo,
+  upgradeRepo,
+} from '../src/scaffold.mjs';
 import { validateGraph, validateGraphFile } from '../src/graph.mjs';
 import { logFailureAttribution, recordLoopIteration } from '../src/convergence.mjs';
+import {
+  COORDINATOR_MAX_BYTES,
+  DEFAULT_DEPARTMENTS,
+  recordDepartmentOutcome,
+  scaffoldSubharnesses,
+  validateSubharnesses,
+} from '../src/subharness.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -56,6 +68,131 @@ test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo up
 
     // Generated verify-loop.mjs must execute and exit 0 against passing test script
     execFileSync('node', ['.harness/verify-loop.mjs'], { cwd: dir, stdio: 'pipe' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.2 quickstart scaffolds ONLY Day-1 L4 Starter Pack with zero clutter and plain-English summary', () => {
+  const dir = makeTempRepo();
+  try {
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n');
+
+    const res = quickstartRepo(dir);
+    assert.equal(res.tier, 'starter');
+    assert.equal(res.before.maturityLevel, 1);
+    assert.equal(res.after.maturityLevel, 4);
+    assert.equal(res.after.score, 70);
+    assert.equal(res.after.ruleTrapCount, 0);
+
+    // Exact Day-1 starter artifacts exist
+    assert.ok(fs.existsSync(path.join(dir, '.claude/settings.json')));
+    assert.ok(fs.existsSync(path.join(dir, '.harness/verify-loop.mjs')));
+    assert.ok(fs.existsSync(path.join(dir, '.harness/progress.md')));
+    assert.ok(fs.existsSync(path.join(dir, '.harness/operator.local.json.example')));
+
+    // No L5-L7 clutter dumped on Day 1
+    assert.equal(fs.existsSync(path.join(dir, '.harness/graph.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, '.harness/features.json')), false);
+    assert.equal(fs.existsSync(path.join(dir, '.harness/failure-log.jsonl')), false);
+    assert.equal(fs.existsSync(path.join(dir, '.harness/subharnesses')), false);
+
+    // .gitignore updated non-destructively with .harness/operator.local.json
+    const gi = fs.readFileSync(path.join(dir, '.gitignore'), 'utf8');
+    assert.match(gi, /node_modules\//);
+    assert.match(gi, /\.harness\/operator\.local\.json/);
+
+    // Example personal config is strictly Tier-1 universal (no hardcoded founder names)
+    const exampleCfg = JSON.parse(fs.readFileSync(path.join(dir, '.harness/operator.local.json.example'), 'utf8'));
+    assert.equal(exampleCfg.interactionStyle, 'interactive');
+    assert.equal(exampleCfg.confirmBeforeDestructive, true);
+    assert.doesNotMatch(JSON.stringify(exampleCfg), /hypnotic|jason|jsearsy/i);
+
+    // Plain-English 60-second summary
+    const summary = formatQuickstartSummary(res);
+    assert.match(summary, /Level 1 .* -> Level 4/);
+    assert.match(summary, /harnesskit upgrade --tier team/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.2 progressive upgrade promotes L4 -> L6 (team) -> L7 (org) without clobbering customized files', () => {
+  const dir = makeTempRepo();
+  try {
+    quickstartRepo(dir);
+
+    // Customize starter files before upgrading
+    const customProgress = '# Custom Team Progress\n- Keep my custom notes!\n';
+    fs.writeFileSync(path.join(dir, '.harness/progress.md'), customProgress);
+
+    // Promote L4 -> L6 Team
+    const teamRes = upgradeRepo(dir, { tier: 'team' });
+    assert.equal(teamRes.tier, 'team');
+    assert.equal(teamRes.after.maturityLevel, 6);
+    assert.equal(teamRes.after.score, 90);
+
+    // Customized progress.md was preserved (skipped)
+    assert.equal(fs.readFileSync(path.join(dir, '.harness/progress.md'), 'utf8'), customProgress);
+    assert.ok(teamRes.skipped.includes('.harness/progress.md'));
+
+    // Team artifacts + native builder & read-only reviewer agents created
+    assert.ok(fs.existsSync(path.join(dir, '.harness/features.json')));
+    assert.ok(fs.existsSync(path.join(dir, '.harness/init.sh')));
+    assert.ok(fs.existsSync(path.join(dir, '.harness/graph.json')));
+    const builderMd = fs.readFileSync(path.join(dir, '.claude/agents/builder.md'), 'utf8');
+    const reviewerMd = fs.readFileSync(path.join(dir, '.claude/agents/reviewer.md'), 'utf8');
+    assert.match(builderMd, /^---\nname: builder\n/);
+    assert.match(reviewerMd, /^---\nname: reviewer\n/);
+    assert.match(reviewerMd, /disallowedTools:.*Edit.*Write.*Bash/);
+
+    // Promote L6 -> L7 Org
+    const orgRes = upgradeRepo(dir, { tier: 'org' });
+    assert.equal(orgRes.tier, 'org');
+    assert.equal(orgRes.after.maturityLevel, 7);
+    assert.equal(orgRes.after.score, 100);
+    assert.ok(fs.existsSync(path.join(dir, '.harness/failure-log.jsonl')));
+
+    // All 5 departments + native .claude/agents/<dept>.md + <1 KB coordinator contract
+    for (const dept of DEFAULT_DEPARTMENTS) {
+      assert.ok(fs.existsSync(path.join(dir, `.harness/subharnesses/${dept}/config.json`)));
+      assert.ok(fs.existsSync(path.join(dir, `.claude/agents/${dept}.md`)));
+    }
+    const contractPath = path.join(dir, '.harness/coordinator-contract.md');
+    assert.ok(fs.existsSync(contractPath));
+    const contractBytes = Buffer.byteLength(fs.readFileSync(contractPath, 'utf8'), 'utf8');
+    assert.ok(contractBytes <= COORDINATOR_MAX_BYTES, `coordinator-contract.md is ${contractBytes} bytes (> ${COORDINATOR_MAX_BYTES})`);
+
+    // Customized progress.md STILL untouched after org upgrade
+    assert.equal(fs.readFileSync(path.join(dir, '.harness/progress.md'), 'utf8'), customProgress);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.2 L2_NO_PERSONAL_LEAK flags un-gitignored .harness/operator.local.json and passes once gitignored', () => {
+  const dir = makeTempRepo();
+  try {
+    quickstartRepo(dir);
+    // Remove .gitignore and create personal operator.local.json
+    fs.rmSync(path.join(dir, '.gitignore'));
+    fs.writeFileSync(
+      path.join(dir, '.harness/operator.local.json'),
+      JSON.stringify({ schemaVersion: '1.0.0', interactionStyle: 'concise', confirmBeforeDestructive: true })
+    );
+
+    const leaked = auditRepo(dir);
+    const leakCheck = leaked.checks.find((c) => c.id === 'L2_NO_PERSONAL_LEAK');
+    assert.equal(leakCheck.passed, false);
+    assert.equal(leaked.maturityLevel, 1); // Blocked at L2 until gitignored
+    assert.ok(leaked.warnings.some((w) => /L2_NO_PERSONAL_LEAK/.test(w)));
+
+    // Restore .gitignore entry -> clean L4 again
+    fs.writeFileSync(path.join(dir, '.gitignore'), '.harness/operator.local.json\n');
+    const fixed = auditRepo(dir);
+    const fixedCheck = fixed.checks.find((c) => c.id === 'L2_NO_PERSONAL_LEAK');
+    assert.equal(fixedCheck.passed, true);
+    assert.equal(fixed.maturityLevel, 4);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -125,19 +262,36 @@ test('logFailureAttribution writes JSONL and aggregates layer counts', () => {
   }
 });
 
-test('Claude plugin manifests and bundled skill adhere to 2026 schema', () => {
+test('Claude plugin manifests and bundled skill adhere to 2026 schema and strict directory keys', () => {
   const plugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
   const market = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/marketplace.json'), 'utf8'));
+  const dirPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin/.claude-plugin/plugin.json'), 'utf8'));
   const mcp = JSON.parse(fs.readFileSync(path.join(ROOT, '.mcp.json'), 'utf8'));
   const skill = fs.readFileSync(path.join(ROOT, 'skills/harness-loop-graph-architect/SKILL.md'), 'utf8');
 
   assert.equal(plugin.name, 'harnesskit');
+  assert.equal(plugin.version, '1.2.0');
   assert.equal(market.plugins[0].name, 'harnesskit');
+  assert.equal(market.plugins[0].version, '1.2.0');
+  assert.equal(dirPlugin.name, 'repo-harness-architect');
+  assert.equal(dirPlugin.version, '1.2.0');
+  assert.deepEqual(Object.keys(dirPlugin).sort(), [
+    'author',
+    'description',
+    'homepage',
+    'icon',
+    'keywords',
+    'license',
+    'name',
+    'repository',
+    'version',
+  ]);
+  assert.ok(fs.existsSync(path.join(ROOT, 'plugin/commands/quickstart.md')));
   assert.equal(mcp.mcpServers.harnesskit.command, 'node');
   assert.match(skill, /^---\nname:\s*harness-loop-graph-architect\ndescription:/);
 });
 
-test('stdio MCP server handles initialize, tools/list, and tools/call end-to-end', async () => {
+test('stdio MCP server v1.2.0 exposes 10 tools including harness_quickstart_repo and harness_upgrade_tier', async () => {
   const dir = makeTempRepo();
   try {
     const child = spawn('node', [path.join(ROOT, 'bin/harnesskit.mjs'), 'mcp'], {
@@ -162,7 +316,13 @@ test('stdio MCP server handles initialize, tools/list, and tools/call end-to-end
         jsonrpc: '2.0',
         id: 3,
         method: 'tools/call',
-        params: { name: 'harness_audit_repo', arguments: { repoDir: dir, format: 'json' } },
+        params: { name: 'harness_quickstart_repo', arguments: { repoDir: dir } },
+      },
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'harness_upgrade_tier', arguments: { repoDir: dir, tier: 'team' } },
       },
     ];
     for (const r of reqs) {
@@ -175,67 +335,135 @@ test('stdio MCP server handles initialize, tools/list, and tools/call end-to-end
       child.on('error', reject);
     });
 
-    assert.equal(responses.length, 3);
+    assert.equal(responses.length, 4);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[0].result.serverInfo.version, '1.1.0');
-    assert.equal(responses[1].result.tools.length, 8);
-    const auditPayload = JSON.parse(responses[2].result.content[0].text);
-    assert.equal(auditPayload.maturityLevel, 1);
-    assert.equal(auditPayload.ruleTraps.length, 3);
+    assert.equal(responses[0].result.serverInfo.version, '1.2.0');
+    assert.equal(responses[1].result.tools.length, 10);
+    const toolNames = responses[1].result.tools.map((t) => t.name);
+    assert.ok(toolNames.includes('harness_quickstart_repo'));
+    assert.ok(toolNames.includes('harness_upgrade_tier'));
+
+    const qsPayload = JSON.parse(responses[2].result.content[0].text);
+    assert.equal(qsPayload.tier, 'starter');
+    assert.equal(qsPayload.after.maturityLevel, 4);
+
+    const upPayload = JSON.parse(responses[3].result.content[0].text);
+    assert.equal(upPayload.tier, 'team');
+    assert.equal(upPayload.after.maturityLevel, 6);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('v1.1 subharnesses scaffold, validate permission isolation & ICM budgets, and record memory outcomes', async () => {
-  const {
-    scaffoldSubharnesses,
-    validateSubharnesses,
-    recordDepartmentOutcome,
-  } = await import('../src/subharness.mjs');
-
+test('v1.2 subharnesses include product dept, native .claude/agents/<dept>.md, and enforce runtime delegation checks', () => {
   const dir = makeTempRepo();
   try {
-    const res = scaffoldSubharnesses(dir);
-    assert.deepEqual(res.departments, ['engineering', 'marketing', 'finance', 'compliance']);
-    assert.equal(res.written.length, 13); // 4 depts x 3 files + index.json
+    upgradeRepo(dir, { tier: 'org' });
 
-    const valid = validateSubharnesses(dir);
-    assert.equal(valid.valid, true);
-    assert.equal(valid.score, 100);
-    assert.equal(valid.departmentCount, 4);
-    assert.equal(valid.errors.length, 0);
+    // Confirm product department boundaries
+    const productCfg = JSON.parse(
+      fs.readFileSync(path.join(dir, '.harness/subharnesses/product/config.json'), 'utf8')
+    );
+    assert.deepEqual(productCfg.permissions.allowedPaths, ['docs/PRDs/**', '.harness/subharnesses/product/**']);
+    assert.equal(productCfg.permissions.readOnlyOnCode, true);
+    assert.ok(productCfg.permissions.deniedPaths.some((p) => p.includes('.env')));
 
-    // Record outcomes and confirm rolling pass rate & recent lessons
-    const log1 = recordDepartmentOutcome(dir, {
-      department: 'marketing',
-      task: 'Launch Wave 1',
-      outcome: 'pass',
-      metricDelta: '+18 trials',
-      lesson: 'Comparison pages outperformed generic launch posts',
-    });
-    assert.equal(log1.totalOutcomes, 2); // init + log1
-    assert.equal(log1.passRatePct, 100);
+    // Right after init: structurally valid, native agents present, but paper-only delegation warning fires
+    const initialVal = validateSubharnesses(dir);
+    assert.equal(initialVal.valid, true);
+    assert.equal(initialVal.departmentCount, 5);
+    assert.equal(initialVal.checks.L7_NATIVE_AGENTS_PRESENT.passed, true);
+    assert.equal(initialVal.checks.L7_RUNTIME_DELEGATION_EVIDENCE.passed, false);
+    assert.equal(initialVal.checks.L7_RUNTIME_DELEGATION_EVIDENCE.paperOnlyDepartments.length, 5);
+    assert.ok(initialVal.warnings.some((w) => /Paper-only sub-harness/.test(w)));
 
-    const log2 = recordDepartmentOutcome(dir, {
-      department: 'marketing',
-      task: 'Cold ad test',
-      outcome: 'fail',
-      lesson: 'Broad match ads wasted clicks; stick to exact match',
-    });
-    assert.equal(log2.totalOutcomes, 3);
-    assert.equal(log2.passRatePct, 67);
-    assert.ok(log2.recentLessons.some((l) => /exact match/i.test(l)));
+    // Audit also surfaces paper-only delegation warning
+    const auditBeforeLog = auditRepo(dir);
+    assert.equal(auditBeforeLog.maturityLevel, 7);
+    const delCheckBefore = auditBeforeLog.checks.find((c) => c.id === 'L7_RUNTIME_DELEGATION_EVIDENCE');
+    assert.equal(delCheckBefore.passed, false);
 
-    // Introduce an illegal write grant on marketing -> validator MUST fail
-    const mktCfgPath = path.join(dir, '.harness/subharnesses/marketing/config.json');
-    const badCfg = JSON.parse(fs.readFileSync(mktCfgPath, 'utf8'));
+    // Log real delegated outcomes for all 5 departments -> 100/100 and 0 warnings
+    for (const dept of DEFAULT_DEPARTMENTS) {
+      const logged = recordDepartmentOutcome(dir, {
+        department: dept,
+        task: `Real ${dept} deliverable`,
+        outcome: 'pass',
+        metricDelta: '+1 verified',
+        lesson: `Verified ${dept} delegated execution`,
+        agentId: dept,
+        delegatedBy: 'coordinator',
+      });
+      assert.equal(logged.recorded.agentId, dept);
+      assert.equal(logged.recorded.delegatedBy, 'coordinator');
+      assert.equal(logged.executedTasks, 1);
+    }
+
+    const afterLogVal = validateSubharnesses(dir);
+    assert.equal(afterLogVal.valid, true);
+    assert.equal(afterLogVal.score, 100);
+    assert.equal(afterLogVal.checks.L7_RUNTIME_DELEGATION_EVIDENCE.passed, true);
+    assert.equal(afterLogVal.checks.L7_RUNTIME_DELEGATION_EVIDENCE.totalExecutedTasks, 5);
+    assert.equal(afterLogVal.warnings.length, 0);
+
+    const auditAfterLog = auditRepo(dir);
+    const delCheckAfter = auditAfterLog.checks.find((c) => c.id === 'L7_RUNTIME_DELEGATION_EVIDENCE');
+    assert.equal(delCheckAfter.passed, true);
+
+    // Delete native .claude/agents/product.md -> BOTH validateSubharnesses and auditRepo MUST fail L7_NATIVE_AGENTS_PRESENT
+    fs.rmSync(path.join(dir, '.claude/agents/product.md'));
+    const missingAgentVal = validateSubharnesses(dir);
+    assert.equal(missingAgentVal.valid, false);
+    assert.equal(missingAgentVal.checks.L7_NATIVE_AGENTS_PRESENT.passed, false);
+    assert.deepEqual(missingAgentVal.checks.L7_NATIVE_AGENTS_PRESENT.missingAgents, ['product']);
+
+    const missingAgentAudit = auditRepo(dir);
+    const nativeCheck = missingAgentAudit.checks.find((c) => c.id === 'L7_NATIVE_AGENTS_PRESENT');
+    assert.equal(nativeCheck.passed, false);
+    assert.equal(missingAgentAudit.maturityLevel, 6); // Dropped from L7 to L6!
+
+    // Restore agent and introduce illegal write grant on product -> validator MUST fail
+    scaffoldSubharnesses(dir, { departments: ['product'] });
+    const prodCfgPath = path.join(dir, '.harness/subharnesses/product/config.json');
+    const badCfg = JSON.parse(fs.readFileSync(prodCfgPath, 'utf8'));
     badCfg.permissions.allowedPaths.push('src/**');
-    fs.writeFileSync(mktCfgPath, JSON.stringify(badCfg, null, 2));
+    fs.writeFileSync(prodCfgPath, JSON.stringify(badCfg, null, 2));
 
     const broken = validateSubharnesses(dir);
     assert.equal(broken.valid, false);
     assert.ok(broken.errors.some((e) => /non-engineering/i.test(e)));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v1.2 CLI commands quickstart, init --tier starter, upgrade --tier team, and audit --summary work end-to-end', () => {
+  const dir = makeTempRepo();
+  const bin = path.join(ROOT, 'bin/harnesskit.mjs');
+  try {
+    const qsOut = execFileSync('node', [bin, 'quickstart', dir], { encoding: 'utf8' });
+    assert.match(qsOut, /HarnessKit 60-Second Quickstart/);
+    assert.match(qsOut, /Level 1 .* -> Level 4/);
+
+    const summaryOut = execFileSync('node', [bin, 'audit', dir, '--summary'], { encoding: 'utf8' });
+    assert.match(summaryOut, /Level 4/);
+    assert.equal(summaryOut, formatAuditSummary(auditRepo(dir)));
+
+    const upOut = execFileSync('node', [bin, 'upgrade', dir, '--tier', 'team'], { encoding: 'utf8' });
+    const upJson = JSON.parse(upOut);
+    assert.equal(upJson.tier, 'team');
+    assert.equal(upJson.after.maturityLevel, 6);
+
+    // init --tier starter alias works on fresh dir
+    const dir2 = makeTempRepo();
+    try {
+      const initStarterOut = execFileSync('node', [bin, 'init', dir2, '--tier', 'starter', '--json'], { encoding: 'utf8' });
+      const initJson = JSON.parse(initStarterOut);
+      assert.equal(initJson.tier, 'starter');
+      assert.equal(initJson.after.maturityLevel, 4);
+    } finally {
+      fs.rmSync(dir2, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -254,4 +482,3 @@ test('v1.1 detectRepoStack recognizes polyglot monorepo verify_all.sh scripts', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-

@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.jsearsy/harnesskit",
-  "description": "Level 0-7 Agent Harness, Loop, DAG Graph & Multi-Department Sub-Harness MCP server (8 tools).",
+  "description": "Level 0-7 Agent Harness, Loop, DAG Graph & Enforced Sub-Harness MCP server (10 tools).",
   "repository": {
     "url": "https://github.com/jsearsy/harnesskit",
     "source": "github"
   },
-  "version": "1.1.0",
+  "version": "1.2.0",
   "packages": [
     {
-      "registryType": "npm",
-      "identifier": "@jsearsy/harnesskit",
-      "version": "1.1.0",
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jsearsy/harnesskit/releases/download/v1.2.0/harnesskit-1.2.0.mcpb",
+      "fileSha256": "dc150737ffbe4ad73583b98174a5947be9fe6402275a2b58a093722fb333c17d",
       "transport": {
         "type": "stdio"
       }
