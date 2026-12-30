@@ -1,5 +1,5 @@
 /**
- * HarnessKit v2.0.0 — Stack-Aware Progressive Repo Harness, Loop & Graph Scaffolder.
+ * HarnessKit v2.0.1 — Stack-Aware Progressive Repo Harness, Loop & Graph Scaffolder.
  *
  * Supports progressive disclosure:
  *   - Minimal (`init --minimal`):
@@ -12,6 +12,7 @@
  *       .claude/agents/builder.md, and read-only .claude/agents/reviewer.md
  */
 
+import { runWindowsCommand } from './windows-command.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -64,7 +65,7 @@ function buildVerifyLoopScript(stack) {
 
   return `#!/usr/bin/env node
 /**
- * HarnessKit v2.0.0 — Strict CI Verifier & Thin Claude Stop-Hook Adapter
+ * HarnessKit v2.0.1 — Strict CI Verifier & Thin Claude Stop-Hook Adapter
  * with Full-Tail Volatile Output Normalization, Session-Scoped & Per-Task State,
  * 32 MB Buffer, Distinct Timeout Reporting, and Tree-Hash-Bound Circuit-Breaker.
  *
@@ -86,7 +87,7 @@ function buildVerifyLoopScript(stack) {
  *   - Pass --reset-breaker [--task-id <id>] to clear a tripped breaker state.
  */
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { exec, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -526,8 +527,12 @@ if (CLAUDE_STOP_ADAPTER) {
   }
 }
 
+// On Windows spawnSync's timeout kills only cmd.exe. Its children can keep
+// running tests and holding the workspace after the verifier has returned.
+${runWindowsCommand.toString()}
+
 for (const cmd of RUNTIME.commands) {
-  const run = spawnSync(cmd, {
+  const run = process.platform === 'win32' ? await runWindowsCommand(cmd, REPO_ROOT, CMD_TIMEOUT_MS, MAX_BUFFER_BYTES) : spawnSync(cmd, {
     cwd: REPO_ROOT,
     shell: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -853,7 +858,6 @@ function buildGraphJson(stack) {
         budgetPolicy: {
           maxLoopIterations: 8,
           maxSameErrorRetries: 3,
-          recommendedCostFirewall: 'TokenGuard IDE (https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide)',
         },
         nodes: [
           {

@@ -50,7 +50,7 @@ test('auditRepo flags non-deterministic CLAUDE.md rule traps and scaffoldRepo en
 
     const mdBefore = formatAuditMarkdown(before);
     assert.match(mdBefore, /Non-Deterministic Rule Traps/);
-    assert.match(mdBefore, /TokenGuard IDE/);
+    assert.doesNotMatch(mdBefore, /tokenguard/i);
 
     const scaffoldRes = scaffoldRepo(dir);
     assert.equal(scaffoldRes.written.length, 7);
@@ -261,7 +261,7 @@ test('logFailureAttribution writes JSONL and aggregates layer counts', () => {
   }
 });
 
-test('Claude plugin manifests, hooks/hooks.json, and bundled skill adhere to v2.0.0 schema while plugin/ stays untouched', () => {
+test('Claude plugin manifests, hooks/hooks.json, and bundled skill adhere to v2.0.1 schema while plugin/ stays untouched', () => {
   const plugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/plugin.json'), 'utf8'));
   const market = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin/marketplace.json'), 'utf8'));
   const dirPlugin = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugin/.claude-plugin/plugin.json'), 'utf8'));
@@ -273,9 +273,9 @@ test('Claude plugin manifests, hooks/hooks.json, and bundled skill adhere to v2.
 
   assert.equal(plugin.name, 'harnesskit');
   assert.equal(plugin.displayName, 'HarnessKit — Repo Agent Harnesses, Loops & Task Graphs');
-  assert.equal(plugin.version, '2.0.0');
+  assert.equal(plugin.version, '2.0.1');
   assert.equal(market.plugins[0].name, 'harnesskit');
-  assert.equal(market.plugins[0].version, '2.0.0');
+  assert.equal(market.plugins[0].version, '2.0.1');
   assert.equal(dirPlugin.name, 'repo-harness-architect');
   assert.equal(dirPlugin.displayName, 'Repo Harness & Loop-Graph Architect');
   assert.equal(dirPlugin.version, '1.2.3');
@@ -297,7 +297,7 @@ test('Claude plugin manifests, hooks/hooks.json, and bundled skill adhere to v2.
   assert.match(skill, /^---\nname:\s*harness-loop-graph-architect\ndescription:/);
 });
 
-test('stdio MCP server v2.0.0 with --allow-writes exposes 7 tools including harness_prove_guards, harness_quickstart_repo, and harness_upgrade_tier', async () => {
+test('stdio MCP server v2.0.1 with --allow-writes exposes 7 tools including harness_prove_guards, harness_quickstart_repo, and harness_upgrade_tier', async () => {
   const dir = makeTempRepo();
   try {
     const child = spawn('node', [path.join(ROOT, 'bin/harnesskit.mjs'), 'mcp', '--allow-writes'], {
@@ -349,7 +349,7 @@ test('stdio MCP server v2.0.0 with --allow-writes exposes 7 tools including harn
 
     assert.equal(responses.length, 5);
     assert.equal(responses[0].result.serverInfo.name, 'harnesskit');
-    assert.equal(responses[0].result.serverInfo.version, '2.0.0');
+    assert.equal(responses[0].result.serverInfo.version, '2.0.1');
     assert.equal(responses[0].result.serverInfo.mode, 'read-write');
     assert.equal(responses[1].result.tools.length, 7);
     const toolNames = responses[1].result.tools.map((t) => t.name);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * HarnessKit v2.0.0 CLI — Developer Primitives for Deterministic Repo Harnesses,
+ * HarnessKit v2.0.1 CLI — Developer Primitives for Deterministic Repo Harnesses,
  * Circuit-Broken Verification Loops, Zero-Copy Stop Hooks, and DAG Task Graphs.
  */
 
@@ -38,7 +38,7 @@ function hasFlag(name) {
 }
 
 function printHelp() {
-  console.log(`HarnessKit v2.0.0 (MIT OSS)
+  console.log(`HarnessKit v2.0.1 (MIT OSS)
 Your coding agent can't say it's done until your tests pass, and it won't burn tokens looping.
 Published by Hypnotic Assembly LLC
 

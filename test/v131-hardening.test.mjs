@@ -67,7 +67,10 @@ test('v1.3.1 Fix #1: Stop hook resolves from nested subdirectory via $CLAUDE_PRO
     const nestedDir = path.join(dir, 'sub', 'nested');
     fs.mkdirSync(nestedDir, { recursive: true });
 
-    const passRun = spawnSync('sh', ['-c', hookCmd], {
+    // Git for Windows normally adds only git.exe to PATH.
+    const gitShell = path.join(process.env.ProgramFiles || 'C:/Program Files', 'Git', 'bin', 'sh.exe');
+    const shell = process.platform === 'win32' && fs.existsSync(gitShell) ? gitShell : 'sh';
+    const passRun = spawnSync(shell, ['-c', hookCmd], {
       cwd: nestedDir,
       env: { ...process.env, CLAUDE_PROJECT_DIR: dir, HARNESS_TASK_ID: 'sub-pass' },
       encoding: 'utf8',
@@ -78,7 +81,7 @@ test('v1.3.1 Fix #1: Stop hook resolves from nested subdirectory via $CLAUDE_PRO
     assert.equal(fs.existsSync(path.join(nestedDir, '.harness')), false);
 
     // Forced failing command from nested subfolder MUST block with exit 2
-    const failRun = spawnSync('sh', ['-c', hookCmd], {
+    const failRun = spawnSync(shell, ['-c', hookCmd], {
       cwd: nestedDir,
       env: {
         ...process.env,

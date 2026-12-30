@@ -1,5 +1,5 @@
 /**
- * HarnessKit v2.0.0 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
+ * HarnessKit v2.0.1 — Zero-Dependency Local Stdio MCP Server (JSON-RPC 2.0).
  *
  * Read-only by default (3 tools):
  *   - harness_audit_repo
@@ -33,7 +33,7 @@ import { recordLoopIteration } from './convergence.mjs';
 
 export const SERVER_INFO = {
   name: 'harnesskit',
-  version: '2.0.0',
+  version: '2.0.1',
 };
 
 export const SUPPORTED_PROTOCOL_VERSIONS = [

@@ -213,4 +213,4 @@ node bin/harnesskit.mjs mcp --allow-writes
 
 ## License
 
-MIT © 2026-2027 Hypnotic Assembly LLC. Companion tools: [TokenGuard IDE](https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide) · [LicenseDrift CI](https://github.com/marketplace/actions/licensedrift-ci-anti-ai-mitnc-1-0-guard)
+MIT © 2026-2027 Hypnotic Assembly LLC.

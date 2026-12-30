@@ -1,5 +1,5 @@
 /**
- * HarnessKit v2.0.0 - Repo Harness, Verification Loop & DAG Graph Auditor.
+ * HarnessKit v2.0.1 - Repo Harness, Verification Loop & DAG Graph Auditor.
  *
  * Evaluates any repository for enforced vs. missing engineering guardrails:
  *   - Detects non-deterministic hard rules trapped in CLAUDE.md / AGENTS.md / nested context files
@@ -1630,7 +1630,7 @@ export function formatAuditMarkdown(report) {
     `## Recommended Next Step`,
     `${report.nextAction}`,
     ``,
-    `> **Overnight Loop Cost Protection:** HarnessKit (MIT OSS) provides iteration and oscillation circuit-breakers. For hard dollar-budget caps, secret redaction, and SOC 2 prompt audit logs across Claude/OpenAI/OpenRouter, pair with **TokenGuard IDE** (https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide).`
+    `> **Overnight Loop Cost Protection:** HarnessKit (MIT OSS) provides iteration and oscillation circuit-breakers. Set spending limits separately with your model provider.`
   );
 
   return lines.join('\n') + '\n';

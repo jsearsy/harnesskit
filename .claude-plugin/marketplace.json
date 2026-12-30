@@ -9,7 +9,7 @@
       "name": "harnesskit",
       "source": "./",
       "displayName": "HarnessKit — Repo Agent Harnesses, Loops & Task Graphs",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "description": "Zero-dependency MIT OSS CLI, zero-copy Stop-hook verifier, and read-only-default local MCP server for deterministic deny walls, circuit-broken verification loops, honest Enforced-vs-Missing audits, and acyclic gate-reachable DAG graphs.",
       "author": {
         "name": "Hypnotic Assembly LLC",

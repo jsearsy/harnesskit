@@ -1,9 +1,9 @@
 {
   "name": "harnesskit",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "mcpName": "io.github.jsearsy/harnesskit",
   "type": "module",
-  "description": "HarnessKit v2.0.0 - Zero-dependency MIT OSS CLI, zero-copy Stop-hook verifier, and read-only-default local MCP server for deterministic repo guardrails, circuit-broken test loops, and acyclic gate-enforced DAG graphs.",
+  "description": "HarnessKit v2.0.1 - Zero-dependency MIT OSS CLI, zero-copy Stop-hook verifier, and read-only-default local MCP server for deterministic repo guardrails, circuit-broken test loops, and acyclic gate-enforced DAG graphs.",
   "bin": {
     "harnesskit": "./bin/harnesskit.mjs"
   },

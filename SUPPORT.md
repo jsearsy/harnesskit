@@ -8,6 +8,6 @@
 - **Which folder do I use in Anthropic's Claude Directory vs. local CLI?**  
   Anthropic's Claude Directory ships the pure-Markdown `plugin/` bundle (skill + 3 slash commands). The repository root additionally provides the zero-dependency Node.js 22 CLI and local stdio MCP server (`bin/harnesskit.mjs`).
 - **How do I add hard dollar-budget caps on overnight verification loops?**  
-  HarnessKit bounds iterations and detects repeated/oscillating errors locally. For hard dollar spend limits and prompt-secret redaction, pair with [TokenGuard IDE](https://marketplace.visualstudio.com/items?itemName=tokenguard-dev.tokenguard-ide).
+  HarnessKit bounds iterations and detects repeated/oscillating errors locally. Set spending limits separately with your model provider.
 
 We respond to GitHub issues and support emails during US Eastern business hours (Monday–Friday, excluding US holidays).

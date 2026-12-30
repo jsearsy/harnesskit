@@ -1,5 +1,5 @@
 /**
- * HarnessKit v2.0.0 — Zero-Copy Built-In Verification Hook Runner.
+ * HarnessKit v2.0.1 — Zero-Copy Built-In Verification Hook Runner.
  *
  * Shared engine backing `harnesskit verify-hook` (and Claude Code plugin `hooks/hooks.json`):
  *   - Full 64 KB normalized output hashing (no 600-char prefix truncation stall bug)
@@ -10,6 +10,7 @@
  *   - Always exits non-zero in `--strict` (default) mode on failure/timeout/breaker trip
  */
 
+import { runWindowsCommand } from './windows-command.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -294,7 +295,9 @@ export async function runVerifyHook({
   }
 
   for (const cmd of commands) {
-    const run = spawnSync(cmd, {
+    const run = process.platform === 'win32'
+      ? await runWindowsCommand(cmd, resolvedRoot, cmdTimeoutMs, maxBufferBytes, env)
+      : spawnSync(cmd, {
       cwd: resolvedRoot,
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],

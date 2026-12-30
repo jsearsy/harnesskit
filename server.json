@@ -6,12 +6,12 @@
     "url": "https://github.com/jsearsy/harnesskit",
     "source": "github"
   },
-  "version": "2.0.0",
+  "version": "2.0.1",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/jsearsy/harnesskit/releases/download/v2.0.0/harnesskit-2.0.0.mcpb",
-      "fileSha256": "8929eb69d98fdec384586d06f88ae0d3afb523905f4606f6d142c1c9e8b7263f",
+      "identifier": "https://github.com/jsearsy/harnesskit/releases/download/v2.0.1/harnesskit-2.0.1.mcpb",
+      "fileSha256": "f916b75c768ad7f154591a1aaa217ac277e56a8c00eea3a742fe8c6c121ea0ac",
       "transport": {
         "type": "stdio"
       }
